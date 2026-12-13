@@ -1,0 +1,863 @@
+from __future__ import annotations
+
+import copy
+import random
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+SUITS = ("SPADES", "CLUBS", "HEARTS", "DIAMONDS")
+SUIT_SYMBOLS = {
+    "SPADES": "♠",
+    "CLUBS": "♣",
+    "HEARTS": "♥",
+    "DIAMONDS": "♦",
+}
+SUIT_NAMES = {
+    "SPADES": "Spades",
+    "CLUBS": "Clubs",
+    "HEARTS": "Hearts",
+    "DIAMONDS": "Diamonds",
+}
+RED_SUITS = {"HEARTS", "DIAMONDS"}
+BLACK_SUITS = {"SPADES", "CLUBS"}
+
+RANKS = ("2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
+RANK_ORDER = {r: i + 2 for i, r in enumerate(RANKS)}
+STARTING_HAND_SIZE = 7
+
+
+def make_card(suit: str, rank: str) -> dict:
+    return {"id": f"{rank}_{suit}", "suit": suit, "rank": rank}
+
+
+def card_label(card: dict) -> str:
+    return f"{card['rank']}{SUIT_SYMBOLS[card['suit']]}"
+
+
+def is_black_jack(card: dict) -> bool:
+    return card["rank"] == "J" and card["suit"] in BLACK_SUITS
+
+
+def is_red_jack(card: dict) -> bool:
+    return card["rank"] == "J" and card["suit"] in RED_SUITS
+
+
+def is_pick_up_penalty_card(card: dict) -> bool:
+    return card["rank"] == "2" or is_black_jack(card)
+
+
+def is_two_or_jack(card: dict) -> bool:
+    return card["rank"] == "2" or card["rank"] == "J"
+
+
+def draw_penalty(card: dict) -> int:
+    if card["rank"] == "2":
+        return 2
+    if is_black_jack(card):
+        return 5
+    return 0
+
+
+def standard_deck() -> List[dict]:
+    return [make_card(s, r) for s in SUITS for r in RANKS]
+
+
+def sort_hand_by_rank(hand: List[dict]) -> List[dict]:
+    return sorted(hand, key=lambda c: (RANK_ORDER[c["rank"]], SUITS.index(c["suit"])))
+
+
+def sort_hand_by_suit(hand: List[dict]) -> List[dict]:
+    return sorted(hand, key=lambda c: (SUITS.index(c["suit"]), RANK_ORDER[c["rank"]]))
+
+
+def can_win_in_one_turn(hand: List[dict]) -> bool:
+    if not hand:
+        return False
+    if all(is_two_or_jack(c) for c in hand):
+        return True
+    distinct_ranks = {c["rank"] for c in hand}
+    if len(distinct_ranks) == 1:
+        return next(iter(distinct_ranks)) != "K"
+    kings = [c for c in hand if c["rank"] == "K"]
+    non_kings = [c for c in hand if c["rank"] != "K"]
+    if kings and non_kings:
+        king_suits = {c["suit"] for c in kings}
+        non_kings_one_group = len({c["rank"] for c in non_kings}) == 1 or all(
+            is_two_or_jack(c) for c in non_kings
+        )
+        if non_kings_one_group:
+            return any(c["suit"] in king_suits for c in non_kings)
+    return False
+
+
+def split_into_play_groups(cards: List[dict]) -> Optional[List[List[dict]]]:
+    if not cards:
+        return None
+    groups: List[List[dict]] = [[cards[0]]]
+    for i in range(1, len(cards)):
+        card = cards[i]
+        prev = cards[i - 1]
+        both_two_or_jack = is_two_or_jack(card) and is_two_or_jack(prev)
+        same_rank = card["rank"] == prev["rank"]
+        if both_two_or_jack or same_rank:
+            groups[-1].append(card)
+        elif prev["rank"] == "K" and (card["suit"] == prev["suit"] or card["rank"] == "A"):
+            groups.append([card])
+        else:
+            return None
+    return groups
+
+
+def active_players_in_round(state: dict) -> List[dict]:
+    return [p for p in state["players"] if not p["isEliminated"] and not p["isSafeThisRound"]]
+
+
+def surviving_players(state: dict) -> List[dict]:
+    return [p for p in state["players"] if not p["isEliminated"]]
+
+
+def _append_move(moves: List[str], entry: str) -> List[str]:
+    return (moves + [entry])[-4:]
+
+
+def _draw_from_pile(
+    draw_pile: List[dict],
+    discard_pile: List[dict],
+    count: int,
+    rng: random.Random,
+) -> Tuple[List[dict], List[dict], List[dict]]:
+    d_pile = list(draw_pile)
+    disc = list(discard_pile)
+    drawn: List[dict] = []
+    for _ in range(count):
+        if not d_pile:
+            if len(disc) <= 1:
+                break
+            top = disc[-1]
+            recycled = disc[:-1]
+            rng.shuffle(recycled)
+            d_pile.extend(recycled)
+            disc = [top]
+        if d_pile:
+            drawn.append(d_pile.pop(0))
+    return drawn, d_pile, disc
+
+
+def _next_surviving_starter(players: List[dict], prev_starter_index: int) -> int:
+    total = len(players)
+    for step in range(1, total + 1):
+        cand = (prev_starter_index + step) % total
+        if not players[cand]["isEliminated"]:
+            return cand
+    for i, p in enumerate(players):
+        if not p["isEliminated"]:
+            return i
+    return 0
+
+
+def start_new_match(
+    players_meta: List[dict],
+    config: dict,
+    rng: Optional[random.Random] = None,
+) -> dict:
+    rng = rng or random.Random()
+    players = [
+        {
+            "id": p["id"],
+            "name": p["name"],
+            "isAi": bool(p.get("isAi", False)),
+            "hand": [],
+            "points": 0,
+            "isEliminated": False,
+            "isSafeThisRound": False,
+            "hasKnocked": False,
+        }
+        for p in players_meta
+    ]
+    starter = rng.randrange(len(players))
+    return _deal_round(config, players, round_number=1, starter_index=starter, rng=rng)
+
+
+def start_next_round(state: dict, rng: Optional[random.Random] = None) -> dict:
+    rng = rng or random.Random()
+    reset_players = [
+        {**p, "hand": [], "isSafeThisRound": False, "hasKnocked": False}
+        for p in state["players"]
+    ]
+    next_starter = _next_surviving_starter(reset_players, state["roundStarterIndex"])
+    return _deal_round(
+        state["config"],
+        reset_players,
+        round_number=state["roundNumber"] + 1,
+        starter_index=next_starter,
+        rng=rng,
+    )
+
+
+def _deal_round(
+    config: dict,
+    players: List[dict],
+    round_number: int,
+    starter_index: int,
+    rng: random.Random,
+) -> dict:
+    deck = standard_deck()
+    rng.shuffle(deck)
+    dealt = []
+    for p in players:
+        if p["isEliminated"]:
+            dealt.append({**p, "hand": [], "isSafeThisRound": False, "hasKnocked": False})
+        else:
+            hand = [deck.pop(0) for _ in range(STARTING_HAND_SIZE)]
+            dealt.append({**p, "hand": sort_hand_by_rank(hand), "isSafeThisRound": False, "hasKnocked": False})
+    starter_card = deck.pop(0)
+    if not (0 <= starter_index < len(dealt)) or dealt[starter_index]["isEliminated"]:
+        starter_index = next((i for i, p in enumerate(dealt) if not p["isEliminated"]), 0)
+    starter_player = dealt[starter_index]
+    return {
+        "config": copy.deepcopy(config),
+        "players": dealt,
+        "drawPile": deck,
+        "discardPile": [starter_card],
+        "activeSuit": starter_card["suit"],
+        "currentPlayerIndex": starter_index,
+        "roundStarterIndex": starter_index,
+        "direction": 1,
+        "pendingDrawCount": 0,
+        "pendingSkipCount": 0,
+        "mustCoverKingSuit": None,
+        "awaitingSuitChoice": False,
+        "phase": "PLAYING",
+        "roundNumber": round_number,
+        "roundWinnerIds": [],
+        "eliminatedThisRoundId": None,
+        "matchWinnerId": None,
+        "lastEvent": {
+            "id": 1,
+            "title": f"{starter_player['name'].upper()} GOES FIRST!",
+            "subtitle": f"Round {round_number}",
+            "type": "INFO",
+        },
+        "lastActorId": None,
+        "lastActionKind": "NONE",
+        "seatBubble": None,
+        "recentMoves": [],
+        "missedSuitsByPlayer": {},
+        "favoredSuitsByPlayer": {},
+        "redJacksSpentByPlayer": {},
+        "eventCounter": 1,
+        "turnNumber": 1,
+    }
+
+
+def can_play_cards(state: dict, player_index: int, cards: List[dict]) -> bool:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"]:
+        return False
+    if player_index != state["currentPlayerIndex"] or not cards:
+        return False
+    player = state["players"][player_index]
+    if player["isEliminated"] or player["isSafeThisRound"]:
+        return False
+
+    hand_ids = [c["id"] for c in player["hand"]]
+    for c in cards:
+        if c["id"] not in hand_ids:
+            return False
+        hand_ids.remove(c["id"])
+
+    groups = split_into_play_groups(cards)
+    if not groups:
+        return False
+    first_group = groups[0]
+    last_group = groups[-1]
+    first_rank = first_group[0]["rank"]
+
+    if state["pendingSkipCount"] > 0:
+        return len(groups) == 1 and first_rank == "8"
+
+    if state["pendingDrawCount"] > 0:
+        return len(groups) == 1 and all(is_two_or_jack(c) for c in first_group)
+
+    king_suit = state["mustCoverKingSuit"]
+    if king_suit is not None:
+        first = first_group[0]
+        is_finishing = len(cards) == len(player["hand"])
+        if first["rank"] == "A":
+            return (first["suit"] == king_suit) if is_finishing else True
+        if first["suit"] != king_suit:
+            return False
+        if len(groups) > 1 and last_group[0]["rank"] == "A" and is_finishing:
+            preceding_king = groups[-2][-1]
+            return last_group[0]["suit"] == preceding_king["suit"]
+        return True
+
+    first = first_group[0]
+    top = state["discardPile"][-1]
+    is_finishing = len(cards) == len(player["hand"])
+
+    if len(groups) == 1 and first_rank == "A":
+        if is_finishing:
+            return first["suit"] == state["activeSuit"] or top["rank"] == "A"
+        return True
+
+    if len(groups) > 1 and last_group[0]["rank"] == "A" and is_finishing:
+        preceding_king = groups[-2][-1]
+        if last_group[0]["suit"] != preceding_king["suit"]:
+            return False
+
+    return (
+        first["suit"] == state["activeSuit"]
+        or first["rank"] == top["rank"]
+        or (is_two_or_jack(top) and is_two_or_jack(first))
+    )
+
+
+def is_wrong_finishing_ace_order(state: dict, player_index: int, cards: List[dict]) -> bool:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"] or player_index != state["currentPlayerIndex"]:
+        return False
+    if state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0:
+        return False
+    player = state["players"][player_index]
+    if not cards or len(cards) != len(player["hand"]):
+        return False
+    if not all(c["rank"] == "A" for c in cards):
+        return False
+    return not can_play_cards(state, player_index, cards)
+
+
+def get_playable_first_card_ids(state: dict, player_index: int) -> List[str]:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"] or player_index != state["currentPlayerIndex"]:
+        return []
+    player = state["players"][player_index]
+    return [c["id"] for c in player["hand"] if can_play_cards(state, player_index, [c])]
+
+
+def call_knocking(state: dict, player_index: int) -> dict:
+    if state["phase"] != "PLAYING":
+        return state
+    if not (0 <= player_index < len(state["players"])):
+        return state
+    player = state["players"][player_index]
+    if player["isEliminated"] or player["isSafeThisRound"] or player["hasKnocked"]:
+        return state
+    if not can_win_in_one_turn(player["hand"]):
+        return state
+
+    nxt = copy.deepcopy(state)
+    nxt["players"][player_index]["hasKnocked"] = True
+    ev_id = nxt["eventCounter"] + 1
+    nxt["eventCounter"] = ev_id
+    nxt["lastActorId"] = player["id"]
+    nxt["lastActionKind"] = "KNOCK"
+    nxt["seatBubble"] = {"playerId": player["id"], "text": "Knocking!", "eventId": ev_id}
+    nxt["lastEvent"] = {
+        "id": ev_id,
+        "title": "KNOCKING!",
+        "subtitle": f"{player['name']} is one turn away!",
+        "type": "KNOCKING",
+    }
+    return nxt
+
+
+def apply_wrong_card_penalty(
+    state: dict,
+    attempted_cards: List[dict],
+    rng: Optional[random.Random] = None,
+) -> dict:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"]:
+        return state
+    rng = rng or random.Random()
+    nxt = copy.deepcopy(state)
+    p_idx = nxt["currentPlayerIndex"]
+    player = nxt["players"][p_idx]
+    draw_count = nxt["pendingDrawCount"] + 1 if nxt["pendingDrawCount"] > 0 else 1
+    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_count, rng)
+    player["hand"] = player["hand"] + drawn
+    if not can_win_in_one_turn(player["hand"]):
+        player["hasKnocked"] = False
+
+    ev_id = nxt["eventCounter"] + 1
+    attempted_text = " ".join(card_label(c) for c in attempted_cards)
+    nxt["drawPile"] = rem_draw
+    nxt["discardPile"] = rem_disc
+    nxt["pendingDrawCount"] = 0
+    nxt["pendingSkipCount"] = max(0, nxt["pendingSkipCount"] - 1) if nxt["pendingSkipCount"] > 0 else 0
+    nxt["mustCoverKingSuit"] = None
+    nxt["lastActorId"] = player["id"]
+    nxt["lastActionKind"] = "DRAW"
+    nxt["seatBubble"] = {"playerId": player["id"], "text": f"Wrong card! +{draw_count}", "eventId": ev_id}
+    nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} wrong card (+{draw_count})")
+    nxt["eventCounter"] = ev_id
+    nxt["lastEvent"] = {
+        "id": ev_id,
+        "title": "WRONG CARD!",
+        "subtitle": f"{player['name']} played {attempted_text} — +{draw_count} & turn lost",
+        "type": "WRONG_CARD_PENALTY",
+    }
+    return _advance_turn(nxt)
+
+
+def play_cards(
+    state: dict,
+    cards: List[dict],
+    declare_knocking: bool = False,
+    rng: Optional[random.Random] = None,
+) -> dict:
+    p_idx = state["currentPlayerIndex"]
+    if not can_play_cards(state, p_idx, cards):
+        return state
+    rng = rng or random.Random()
+    nxt = copy.deepcopy(state)
+    player = nxt["players"][p_idx]
+    orig_hand = list(player["hand"])
+
+    remaining_hand = list(player["hand"])
+    for c in cards:
+        for idx, hc in enumerate(remaining_hand):
+            if hc["id"] == c["id"]:
+                remaining_hand.pop(idx)
+                break
+
+    groups = split_into_play_groups(cards)
+    assert groups is not None
+    effect_group = groups[-1]
+    last_card = effect_group[-1]
+    rank = last_card["rank"]
+    ev_id = nxt["eventCounter"] + 1
+    cards_text = " ".join(card_label(c) for c in cards)
+
+    # Check emptying hand
+    if not remaining_hand:
+        # Cannot win on a King -> King stays on pile, draws 1 card
+        if rank == "K":
+            new_disc = nxt["discardPile"] + cards
+            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], new_disc, 1, rng)
+            player["hand"] = drawn
+            player["hasKnocked"] = False
+            nxt["drawPile"] = rem_draw
+            nxt["discardPile"] = rem_disc
+            nxt["activeSuit"] = last_card["suit"]
+            nxt["mustCoverKingSuit"] = None
+            nxt["pendingDrawCount"] = 0
+            nxt["pendingSkipCount"] = 0
+            nxt["lastActorId"] = player["id"]
+            nxt["lastActionKind"] = "DRAW"
+            nxt["seatBubble"] = {"playerId": player["id"], "text": "Can't end on K! +1", "eventId": ev_id}
+            nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} ended on King (+1)")
+            nxt["eventCounter"] = ev_id
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": "CAN'T END ON KING!",
+                "subtitle": f"{player['name']} picks up 1 card",
+                "type": "COVER_KING",
+            }
+            return _advance_turn(nxt)
+
+        # Forgot to Knock -> gets attempted cards BACK + draws 1 penalty card!
+        if not player["hasKnocked"]:
+            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], 1, rng)
+            player["hand"] = orig_hand + drawn
+            player["hasKnocked"] = False
+            nxt["drawPile"] = rem_draw
+            nxt["discardPile"] = rem_disc
+            nxt["mustCoverKingSuit"] = None
+            nxt["pendingDrawCount"] = 0
+            nxt["pendingSkipCount"] = 0
+            nxt["lastActorId"] = player["id"]
+            nxt["lastActionKind"] = "DRAW"
+            nxt["seatBubble"] = {"playerId": player["id"], "text": "Forgot to knock! +1", "eventId": ev_id}
+            nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} forgot to knock (+1)")
+            nxt["eventCounter"] = ev_id
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": "FORGOT TO KNOCK!",
+                "subtitle": f"{player['name']} takes cards back & draws +1",
+                "type": "KNOCKING_PENALTY",
+            }
+            return _advance_turn(nxt)
+
+        # Valid Win!
+        player["hand"] = []
+        player["hasKnocked"] = False
+        nxt["discardPile"] = nxt["discardPile"] + cards
+        nxt["activeSuit"] = last_card["suit"]
+        nxt["mustCoverKingSuit"] = None
+        nxt["pendingDrawCount"] = 0
+        nxt["pendingSkipCount"] = 0
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "PLAY"
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} played {cards_text}")
+        nxt["eventCounter"] = ev_id
+        return _handle_player_emptied_hand(nxt, p_idx)
+
+    # Player still has cards left
+    knocked_after = (player["hasKnocked"] or declare_knocking) if can_win_in_one_turn(remaining_hand) else False
+    player["hand"] = remaining_hand
+    player["hasKnocked"] = knocked_after
+
+    # Update card-reading public tables
+    pid = player["id"]
+    missed = nxt["missedSuitsByPlayer"]
+    favored = nxt["favoredSuitsByPlayer"]
+    spent_red = nxt["redJacksSpentByPlayer"]
+
+    played_non_ace_suits = {c["suit"] for c in cards if c["rank"] != "A"}
+    if played_non_ace_suits and pid in missed:
+        for s in played_non_ace_suits:
+            missed[pid].pop(s, None)
+        if not missed[pid]:
+            missed.pop(pid, None)
+
+    if state["pendingDrawCount"] == 0 and state["pendingSkipCount"] == 0:
+        prior_suit = state["mustCoverKingSuit"] or state["activeSuit"]
+        first_c = cards[0]
+        escaped_ace = first_c["rank"] == "A" and first_c["suit"] != prior_suit
+        escaped_king_ace = (
+            len(groups) > 1 and last_card["rank"] == "A" and last_card["suit"] != groups[-2][-1]["suit"]
+        )
+        escaped_off_suit = first_c["rank"] != "A" and first_c["suit"] != prior_suit
+
+        if escaped_ace or escaped_off_suit:
+            missed.setdefault(pid, {})[prior_suit] = state["turnNumber"]
+        elif escaped_king_ace:
+            missed.setdefault(pid, {})[groups[-2][-1]["suit"]] = state["turnNumber"]
+
+        if last_card["rank"] != "A" and (len(cards) >= 2 or escaped_off_suit):
+            favored.setdefault(pid, {})[last_card["suit"]] = state["turnNumber"]
+
+        red_used = sum(1 for c in cards if is_red_jack(c))
+        if red_used > 0:
+            spent_red[pid] = spent_red.get(pid, 0) + red_used
+
+    nxt["discardPile"] = nxt["discardPile"] + cards
+    nxt["activeSuit"] = last_card["suit"]
+    nxt["mustCoverKingSuit"] = None
+    nxt["lastActorId"] = pid
+    nxt["lastActionKind"] = "PLAY"
+    nxt["seatBubble"] = {
+        "playerId": pid,
+        "text": f"Knocking! {cards_text}" if (declare_knocking and knocked_after) else f"Played {cards_text}",
+        "eventId": ev_id,
+    }
+    nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} played {cards_text}")
+    nxt["eventCounter"] = ev_id
+
+    # Universal Red Jack cancel rule
+    if any(is_red_jack(c) for c in effect_group):
+        last_red_idx = max(i for i, c in enumerate(effect_group) if is_red_jack(c))
+        had_prior = state["pendingDrawCount"] > 0 or any(
+            is_pick_up_penalty_card(c) for c in effect_group[:last_red_idx]
+        )
+        after_red = [c for c in effect_group[last_red_idx + 1 :] if is_pick_up_penalty_card(c)]
+        if after_red:
+            fresh = sum(draw_penalty(c) for c in after_red)
+            nxt["pendingDrawCount"] = fresh
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": f"CANCELLED & +{fresh}!" if state["pendingDrawCount"] > 0 else f"+{fresh} STACK!",
+                "subtitle": f"{player['name']} played {cards_text}",
+                "type": "PICK_UP_STACK",
+            }
+            return _advance_turn(nxt)
+        if had_prior:
+            cancelled_amt = state["pendingDrawCount"] + sum(
+                draw_penalty(c) for c in effect_group[:last_red_idx]
+            )
+            nxt["pendingDrawCount"] = 0
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": "CANCELLED!",
+                "subtitle": f"{player['name']} cancelled +{cancelled_amt} with {card_label(last_card)}",
+                "type": "CANCELLED",
+            }
+            return _advance_turn(nxt)
+
+    # 2s and Black Jacks
+    added_penalty = sum(draw_penalty(c) for c in effect_group)
+    if added_penalty > 0:
+        new_total = state["pendingDrawCount"] + added_penalty
+        label = (
+            f"+{new_total} STACK!"
+            if state["pendingDrawCount"] > 0
+            else (f"+{new_total} BLACK JACK!" if any(is_black_jack(c) for c in effect_group) else f"+{new_total} PICK UP!")
+        )
+        nxt["pendingDrawCount"] = new_total
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": label,
+            "subtitle": f"{player['name']} played {cards_text}",
+            "type": "PICK_UP_STACK",
+        }
+        return _advance_turn(nxt)
+
+    # 8s (Miss a Go)
+    if rank == "8":
+        active_cnt = len(active_players_in_round(nxt))
+        new_skips = 1 if active_cnt == 2 else len(effect_group)
+        nxt["pendingSkipCount"] = new_skips
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": f"MISS {new_skips} GOES!" if new_skips > 1 else "MISS A GO!",
+            "subtitle": f"{player['name']} played {cards_text}",
+            "type": "MISS_A_GO",
+        }
+        return _advance_turn(nxt)
+
+    # Queens (Reverse; in 1v1 always back to you)
+    if rank == "Q":
+        active_cnt = len(active_players_in_round(nxt))
+        if active_cnt == 2:
+            nxt["turnNumber"] += 1
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": "REVERSE — YOUR GO!",
+                "subtitle": f"{player['name']} goes again!",
+                "type": "REVERSE",
+            }
+            return nxt
+        flips = len(effect_group) % 2 == 1
+        if flips:
+            nxt["direction"] = -nxt["direction"]
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "REVERSE!" if flips else "DOUBLE REVERSE!",
+            "subtitle": f"{player['name']} played {cards_text}",
+            "type": "REVERSE",
+        }
+        return _advance_turn(nxt)
+
+    # Kings (Cover)
+    if rank == "K":
+        nxt["mustCoverKingSuit"] = last_card["suit"]
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "COVER THE KING!",
+            "subtitle": f"{player['name']} must follow with {SUIT_NAMES[last_card['suit']]} {SUIT_SYMBOLS[last_card['suit']]}",
+            "type": "COVER_KING",
+        }
+        return nxt
+
+    # Aces (Choose Suit)
+    if rank == "A":
+        nxt["awaitingSuitChoice"] = True
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "ACE PLAYED!",
+            "subtitle": f"{player['name']} is choosing the suit…",
+            "type": "SUIT_CHANGE",
+        }
+        return nxt
+
+    # Normal play
+    if declare_knocking and knocked_after:
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "KNOCKING!",
+            "subtitle": f"{player['name']} is one turn away!",
+            "type": "KNOCKING",
+        }
+    else:
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": cards_text,
+            "subtitle": f"{player['name']} played {cards_text}",
+            "type": "INFO",
+        }
+    return _advance_turn(nxt)
+
+
+def choose_ace_suit(state: dict, suit: str) -> dict:
+    if not state["awaitingSuitChoice"] or state["phase"] != "PLAYING" or suit not in SUITS:
+        return state
+    nxt = copy.deepcopy(state)
+    player = nxt["players"][nxt["currentPlayerIndex"]]
+    pid = player["id"]
+    ev_id = nxt["eventCounter"] + 1
+
+    nxt["favoredSuitsByPlayer"].setdefault(pid, {})[suit] = state["turnNumber"]
+    if pid in nxt["missedSuitsByPlayer"]:
+        nxt["missedSuitsByPlayer"][pid].pop(suit, None)
+        if not nxt["missedSuitsByPlayer"][pid]:
+            nxt["missedSuitsByPlayer"].pop(pid, None)
+
+    nxt["activeSuit"] = suit
+    nxt["awaitingSuitChoice"] = False
+    nxt["lastActorId"] = pid
+    nxt["lastActionKind"] = "PLAY"
+    nxt["seatBubble"] = {"playerId": pid, "text": f"Suit → {SUIT_SYMBOLS[suit]}", "eventId": ev_id}
+    nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} chose {SUIT_NAMES[suit]} {SUIT_SYMBOLS[suit]}")
+    nxt["eventCounter"] = ev_id
+    nxt["lastEvent"] = {
+        "id": ev_id,
+        "title": f"SUIT → {SUIT_NAMES[suit].upper()} {SUIT_SYMBOLS[suit]}",
+        "subtitle": f"{player['name']} changed the suit",
+        "type": "SUIT_CHANGE",
+    }
+    return _advance_turn(nxt)
+
+
+def draw_card(state: dict, rng: Optional[random.Random] = None) -> dict:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"]:
+        return state
+    if state["pendingSkipCount"] > 0:
+        return accept_skip(state)
+    rng = rng or random.Random()
+    nxt = copy.deepcopy(state)
+    p_idx = nxt["currentPlayerIndex"]
+    player = nxt["players"][p_idx]
+    pid = player["id"]
+    draw_cnt = nxt["pendingDrawCount"] if nxt["pendingDrawCount"] > 0 else 1
+
+    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_cnt, rng)
+    player["hand"] = player["hand"] + drawn
+    if not can_win_in_one_turn(player["hand"]):
+        player["hasKnocked"] = False
+
+    if state["pendingDrawCount"] == 0:
+        missed_suit = state["mustCoverKingSuit"] or state["activeSuit"]
+        nxt["missedSuitsByPlayer"].setdefault(pid, {})[missed_suit] = state["turnNumber"]
+        if pid in nxt["favoredSuitsByPlayer"]:
+            nxt["favoredSuitsByPlayer"][pid].pop(missed_suit, None)
+            if not nxt["favoredSuitsByPlayer"][pid]:
+                nxt["favoredSuitsByPlayer"].pop(pid, None)
+
+    ev_id = nxt["eventCounter"] + 1
+    nxt["drawPile"] = rem_draw
+    nxt["discardPile"] = rem_disc
+    nxt["pendingDrawCount"] = 0
+    nxt["mustCoverKingSuit"] = None
+    nxt["lastActorId"] = pid
+    nxt["lastActionKind"] = "DRAW"
+    nxt["seatBubble"] = {
+        "playerId": pid,
+        "text": f"Took +{draw_cnt}" if state["pendingDrawCount"] > 0 else "Drew 1",
+        "eventId": ev_id,
+    }
+    nxt["recentMoves"] = _append_move(
+        nxt["recentMoves"],
+        f"{player['name']} picked up +{draw_cnt}" if state["pendingDrawCount"] > 0 else f"{player['name']} drew 1",
+    )
+    nxt["eventCounter"] = ev_id
+    if state["pendingDrawCount"] > 0:
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": f"PICKED UP {draw_cnt}!",
+            "subtitle": f"{player['name']} took the stack",
+            "type": "PICK_UP_STACK",
+        }
+    elif state["mustCoverKingSuit"] is not None:
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": f"NO {SUIT_NAMES[state['mustCoverKingSuit']].upper()}!",
+            "subtitle": f"{player['name']} couldn't cover the King (+1)",
+            "type": "COVER_KING",
+        }
+    else:
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "DRAW 1",
+            "subtitle": f"{player['name']} picked up a card",
+            "type": "INFO",
+        }
+    return _advance_turn(nxt)
+
+
+def accept_skip(state: dict) -> dict:
+    if state["phase"] != "PLAYING" or state["pendingSkipCount"] <= 0:
+        return state
+    nxt = copy.deepcopy(state)
+    player = nxt["players"][nxt["currentPlayerIndex"]]
+    ev_id = nxt["eventCounter"] + 1
+    nxt["pendingSkipCount"] = max(0, nxt["pendingSkipCount"] - 1)
+    nxt["lastActorId"] = player["id"]
+    nxt["lastActionKind"] = "SKIP"
+    nxt["seatBubble"] = {"playerId": player["id"], "text": "Missed a go!", "eventId": ev_id}
+    nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} missed a go")
+    nxt["eventCounter"] = ev_id
+    nxt["lastEvent"] = {
+        "id": ev_id,
+        "title": "MISSED A GO!",
+        "subtitle": f"{player['name']} was skipped",
+        "type": "MISS_A_GO",
+    }
+    return _advance_turn(nxt)
+
+
+def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
+    winner = state["players"][winner_idx]
+    ev_id = state["eventCounter"] + 1
+    state["eventCounter"] = ev_id
+    fmt = state["config"]["matchFormat"]
+
+    if fmt == "QUICK_GAME":
+        winner["points"] += 1
+        state["phase"] = "MATCH_OVER"
+        state["roundWinnerIds"].append(winner["id"])
+        state["matchWinnerId"] = winner["id"]
+        state["lastEvent"] = {
+            "id": ev_id,
+            "title": f"{winner['name'].upper()} WINS!",
+            "subtitle": "First to 0 cards!",
+            "type": "WIN",
+        }
+        return state
+
+    if fmt == "FIRST_TO_X":
+        winner["points"] += 1
+        target = state["config"].get("targetPoints", 3)
+        won_match = winner["points"] >= target
+        state["phase"] = "MATCH_OVER" if won_match else "ROUND_OVER"
+        state["roundWinnerIds"].append(winner["id"])
+        state["matchWinnerId"] = winner["id"] if won_match else None
+        state["lastEvent"] = {
+            "id": ev_id,
+            "title": f"{winner['name'].upper()} WINS THE MATCH!" if won_match else f"{winner['name'].upper()} WINS ROUND {state['roundNumber']}!",
+            "subtitle": f"{winner['points']} / {target} points",
+            "type": "WIN",
+        }
+        return state
+
+    # KNOCKOUT
+    winner["isSafeThisRound"] = True
+    state["roundWinnerIds"].append(winner["id"])
+    rem_active = active_players_in_round(state)
+    if len(rem_active) <= 1:
+        loser = rem_active[0] if rem_active else None
+        if loser:
+            loser["isEliminated"] = True
+            state["eliminatedThisRoundId"] = loser["id"]
+        surv = surviving_players(state)
+        match_over = len(surv) <= 1
+        champ = surv[0] if (match_over and surv) else None
+        state["phase"] = "MATCH_OVER" if match_over else "ROUND_OVER"
+        state["matchWinnerId"] = champ["id"] if champ else None
+        state["lastEvent"] = {
+            "id": ev_id,
+            "title": f"{champ['name'].upper()} IS CHAMPION!" if champ else f"{loser['name'].upper() if loser else 'PLAYER'} KNOCKED OUT!",
+            "subtitle": "Last player standing!" if match_over else f"{len(surv)} players left for Round {state['roundNumber'] + 1}",
+            "type": "WIN",
+        }
+        return state
+
+    state["lastEvent"] = {
+        "id": ev_id,
+        "title": f"{winner['name'].upper()} IS SAFE!",
+        "subtitle": f"{len(rem_active)} players still fighting!",
+        "type": "SAFE",
+    }
+    return _advance_turn(state)
+
+
+def _advance_turn(state: dict) -> dict:
+    if not active_players_in_round(state):
+        return state
+    total = len(state["players"])
+    idx = state["currentPlayerIndex"]
+    for _ in range(total):
+        idx = (idx + state["direction"] + total) % total
+        p = state["players"][idx]
+        if not p["isEliminated"] and not p["isSafeThisRound"]:
+            state["currentPlayerIndex"] = idx
+            state["turnNumber"] += 1
+            return state
+    return state

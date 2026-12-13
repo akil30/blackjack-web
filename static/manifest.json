@@ -1,0 +1,15 @@
+{
+  "name": "Blackjack Card Game",
+  "short_name": "Blackjack",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#3A2213",
+  "theme_color": "#3A2213",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -1,0 +1,1028 @@
+(() => {
+  const SUIT_SYMBOLS = { SPADES: "♠", CLUBS: "♣", HEARTS: "♥", DIAMONDS: "♦" };
+  const SUIT_NAMES = { SPADES: "Spades", CLUBS: "Clubs", HEARTS: "Hearts", DIAMONDS: "Diamonds" };
+  const RED_SUITS = new Set(["HEARTS", "DIAMONDS"]);
+  const BLACK_SUITS = new Set(["SPADES", "CLUBS"]);
+
+  // Persistent identity for seamless iPhone/Android auto-reconnect
+  let playerId = localStorage.getItem("bj_player_id");
+  if (!playerId) {
+    playerId = "p_" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+    localStorage.setItem("bj_player_id", playerId);
+  }
+
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialRoomFromUrl = (urlParams.get("room") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
+
+  const state = {
+    theme: localStorage.getItem("bj_theme") || "WOODEN",
+    soundEnabled: true,
+    playerName: localStorage.getItem("bj_player_name") || "",
+    joinCodeInput: initialRoomFromUrl,
+    showRules: false,
+    room: null, // latest server room_state payload
+    selectedIds: [],
+    knockArmed: false,
+    sortBySuit: false,
+    showRecent: false,
+    activePopup: null,
+    lastEventIdSeen: 0,
+    toast: null,
+    ws: null,
+    reconnectTimer: null,
+    lastRoomCode: sessionStorage.getItem("bj_last_room") || "",
+  };
+
+  let popupTimer = null;
+  let toastTimer = null;
+  let recentTimer = null;
+  let lastTapId = null;
+  let lastTapTime = 0;
+
+  function applyTheme() {
+    document.body.className = state.theme === "MINIMAL" ? "theme-minimal" : "theme-wooden";
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", state.theme === "MINIMAL" ? "#0E1117" : "#3A2213");
+  }
+  applyTheme();
+
+  function showToast(msg) {
+    state.toast = msg;
+    render();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { state.toast = null; render(); }, 2400);
+  }
+
+  function isBlackJack(c) { return c.rank === "J" && BLACK_SUITS.has(c.suit); }
+  function isRedJack(c) { return c.rank === "J" && RED_SUITS.has(c.suit); }
+  function isTwoOrJack(c) { return c.rank === "2" || c.rank === "J"; }
+
+  function canChainCards(cards) {
+    if (!cards.length) return false;
+    for (let i = 1; i < cards.length; i++) {
+      const c = cards[i], prev = cards[i - 1];
+      const bothTJ = isTwoOrJack(c) && isTwoOrJack(prev);
+      const sameRank = c.rank === prev.rank;
+      const kingCover = prev.rank === "K" && (c.suit === prev.suit || c.rank === "A");
+      if (!bothTJ && !sameRank && !kingCover) return false;
+    }
+    return true;
+  }
+
+  function canWinInOneTurn(hand) {
+    if (!hand.length) return false;
+    if (hand.every(isTwoOrJack)) return true;
+    const ranks = new Set(hand.map(c => c.rank));
+    if (ranks.size === 1) return !ranks.has("K");
+    const kings = hand.filter(c => c.rank === "K");
+    const nonKings = hand.filter(c => c.rank !== "K");
+    if (kings.length && nonKings.length) {
+      const kSuits = new Set(kings.map(c => c.suit));
+      const oneGroup = new Set(nonKings.map(c => c.rank)).size === 1 || nonKings.every(isTwoOrJack);
+      if (oneGroup) return nonKings.some(c => kSuits.has(c.suit));
+    }
+    return false;
+  }
+
+  function connectWS(onOpenCallback) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      if (onOpenCallback) onOpenCallback();
+      return;
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    state.ws = ws;
+
+    ws.onopen = () => {
+      if (onOpenCallback) onOpenCallback();
+      else if (state.lastRoomCode) {
+        send({ type: "join_room", roomCode: state.lastRoomCode, playerId, name: state.playerName || "Player" });
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      const data = JSON.parse(ev.data);
+      if (data.type === "error") {
+        showToast(data.message);
+        return;
+      }
+      if (data.type === "room_state") {
+        const prevRoom = state.room;
+        state.room = data;
+        state.lastRoomCode = data.roomCode;
+        sessionStorage.setItem("bj_last_room", data.roomCode);
+
+        const gs = data.gameState;
+        if (gs && gs.lastEvent && gs.lastEvent.id > state.lastEventIdSeen) {
+          state.lastEventIdSeen = gs.lastEvent.id;
+          window.soundFX.playForPopup(gs.lastEvent.type);
+          if (gs.lastEvent.type !== "INFO") {
+            state.activePopup = gs.lastEvent;
+            clearTimeout(popupTimer);
+            popupTimer = setTimeout(() => { state.activePopup = null; render(); }, 1950);
+          }
+        }
+        // Clear selection when turn or hand changes significantly
+        if (!gs || (prevRoom?.gameState?.eventCounter !== gs.eventCounter)) {
+          state.selectedIds = [];
+          state.knockArmed = false;
+        }
+        render();
+      }
+    };
+
+    ws.onclose = () => {
+      if (state.room) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = setTimeout(() => connectWS(), 1500);
+      }
+    };
+  }
+
+  function send(payload) {
+    window.soundFX.unlock();
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(payload));
+    } else {
+      connectWS(() => state.ws.send(JSON.stringify(payload)));
+    }
+  }
+
+  // Auto-reconnect if page refreshed mid-room
+  if (state.lastRoomCode && !initialRoomFromUrl) {
+    connectWS();
+  }
+
+  function buildCourtSVG(card) {
+    const isRed = RED_SUITS.has(card.suit);
+    const robe1 = isRed ? "#9B1C2E" : "#1B365D";
+    const robe2 = isRed ? "#1F3A5F" : "#8C1D2C";
+    const jewel = isRed ? "#D62828" : "#1B365D";
+    let headgear = "";
+    if (card.rank === "K") {
+      headgear = `
+        <path d="M25,44 Q40,56 55,44 Q40,48 25,44 Z" fill="#5C4033"/>
+        <path d="M22,26 L21,14 L32,20 L40,10 L48,20 L59,14 L58,26 Z" fill="#D4A024" stroke="#7A560B" stroke-width="1.3"/>
+        <circle cx="40" cy="20" r="3" fill="${jewel}"/>
+        <line x1="65" y1="26" x2="65" y2="66" stroke="#D4A024" stroke-width="2.5"/>
+        <line x1="59" y1="56" x2="71" y2="56" stroke="#D4A024" stroke-width="2.5"/>
+      `;
+    } else if (card.rank === "Q") {
+      headgear = `
+        <path d="M24,26 L23,16 L33,21 L40,12 L47,21 L57,16 L56,26 Z" fill="#D4A024" stroke="#7A560B" stroke-width="1.2"/>
+        <circle cx="40" cy="20" r="2.8" fill="#E11D48"/>
+        <circle cx="17" cy="64" r="5" fill="#E11D48"/><circle cx="17" cy="64" r="2" fill="#D4A024"/>
+      `;
+    } else {
+      headgear = `
+        <path d="M20,28 Q34,12 58,24 L54,29 Z" fill="${robe1}" stroke="#D4A024" stroke-width="1.4"/>
+        <path d="M50,22 Q66,10 62,27" fill="none" stroke="#D4A024" stroke-width="2.4"/>
+        <line x1="15" y1="22" x2="15" y2="74" stroke="#D4A024" stroke-width="2.2"/>
+      `;
+    }
+    return `
+      <svg class="card-court-svg" viewBox="0 0 80 96">
+        <rect x="6" y="6" width="68" height="84" rx="4" fill="#F6ECD3" stroke="#D4A024" stroke-width="2"/>
+        <path d="M8,89 L18,54 Q40,48 62,54 L72,89 Z" fill="${robe1}"/>
+        <path d="M24,54 L38,54 L60,89 L42,89 Z" fill="${robe2}" stroke="#D4A024" stroke-width="1.3"/>
+        <circle cx="40" cy="59" r="5" fill="#D4A024"/>
+        <circle cx="40" cy="39" r="15" fill="#5C4033"/>
+        <circle cx="40" cy="37" r="13" fill="#F3D5B5" stroke="rgba(92,64,51,0.35)" stroke-width="1"/>
+        <circle cx="35" cy="35" r="1.6" fill="#1E1E1E"/>
+        <circle cx="45" cy="35" r="1.6" fill="#1E1E1E"/>
+        ${headgear}
+      </svg>
+    `;
+  }
+
+  function renderCardHTML(card, opts = {}) {
+    const isRed = RED_SUITS.has(card.suit);
+    const sym = SUIT_SYMBOLS[card.suit];
+    const isCourt = card.rank === "J" || card.rank === "Q" || card.rank === "K";
+    const classes = ["card", isRed ? "red" : "black"];
+    if (opts.pile) classes.push("pile-card");
+    if (opts.playable) classes.push("playable");
+    if (opts.selected) classes.push("selected");
+    if (opts.dimmed) classes.push("dimmed");
+
+    let badge = "";
+    if (!opts.pile) {
+      let bTxt = null, bCol = "#1E293B";
+      if (card.rank === "2") { bTxt = "+2"; bCol = "#E11D48"; }
+      else if (isBlackJack(card)) { bTxt = "+5"; bCol = "#E11D48"; }
+      else if (isRedJack(card)) { bTxt = "✕"; bCol = "#16A34A"; }
+      else if (card.rank === "8") { bTxt = "⊘"; bCol = "#D97706"; }
+      else if (card.rank === "Q") { bTxt = "⇄"; }
+      else if (card.rank === "K") { bTxt = "♛"; }
+      else if (card.rank === "A") { bTxt = "★"; }
+      if (bTxt) badge = `<span class="card-badge" style="background:${bCol}">${bTxt}</span>`;
+    }
+
+    const center = isCourt
+      ? buildCourtSVG(card)
+      : card.rank === "A"
+        ? `<div class="ace-suit">${sym}</div>`
+        : `<div class="big-num">${card.rank}</div><div class="big-suit">${sym}</div>`;
+
+    const orderBadge = opts.order ? `<div class="card-order">${opts.order}</div>` : "";
+    const style = opts.style ? `style="${opts.style}"` : "";
+    const dataAttr = opts.cardId ? `data-card-id="${card.id}" data-index="${opts.index}"` : "";
+
+    return `
+      <div class="${classes.join(" ")}" ${style} ${dataAttr}>
+        <div class="card-corner tl"><span class="rk">${card.rank}</span><span class="st">${sym}</span></div>
+        <div class="card-center">${center}</div>
+        <div class="card-corner br"><span class="rk">${card.rank}</span><span class="st">${sym}</span></div>
+        ${badge}
+        ${orderBadge}
+      </div>
+    `;
+  }
+
+  function renderRingSVG(direction) {
+    const cw = direction > 0;
+    const angles = [215, 305, 35, 125];
+    const cx = 115, cy = 115, r = 86, ar = 100;
+    const arcs = angles.map(startDeg => {
+      const sweep = 24;
+      const a1 = (startDeg * Math.PI) / 180;
+      const a2 = ((startDeg + sweep) * Math.PI) / 180;
+      const x1 = cx + ar * Math.cos(a1), y1 = cy + ar * Math.sin(a1);
+      const x2 = cx + ar * Math.cos(a2), y2 = cy + ar * Math.sin(a2);
+      const tipAngle = cw ? a2 : a1;
+      const tx = cw ? x2 : x1, ty = cw ? y2 : y1;
+      const tan = tipAngle + (cw ? Math.PI / 2 : -Math.PI / 2);
+      const h = 9;
+      const w1x = tx + h * Math.cos(tan + 2.55), w1y = ty + h * Math.sin(tan + 2.55);
+      const w2x = tx + h * Math.cos(tan - 2.55), w2y = ty + h * Math.sin(tan - 2.55);
+      return `
+        <path d="M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${ar} ${ar} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)}" fill="none" stroke="var(--arrow-col)" stroke-width="4.5" stroke-linecap="round"/>
+        <polygon points="${tx.toFixed(1)},${ty.toFixed(1)} ${w1x.toFixed(1)},${w1y.toFixed(1)} ${w2x.toFixed(1)},${w2y.toFixed(1)}" fill="var(--arrow-col)"/>
+      `;
+    }).join("");
+    return `
+      <svg class="ring-svg" viewBox="0 0 230 230">
+        <circle cx="${cx}" cy="${cy}" r="${r}" fill="var(--ring-fill)" stroke="var(--ring-stroke)" stroke-width="3.5"/>
+        ${arcs}
+      </svg>
+    `;
+  }
+
+  function renderHome() {
+    return `
+      <div class="screen-scroll">
+        <div class="top-bar">
+          <button class="pill-btn" id="btn-theme">🎨 ${state.theme === "MINIMAL" ? "Minimal" : "Wooden Table"}</button>
+          <div class="row">
+            <button class="circle-btn" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
+            <button class="pill-btn" id="btn-rules">❓ Rules</button>
+          </div>
+        </div>
+
+        <h1 class="hero-title">BLACKJACK</h1>
+        <p class="hero-sub">Play live with friends on iPhone, Android & Desktop</p>
+
+        <div class="panel">
+          <span class="section-label">Your Name</span>
+          <input class="text-input" id="input-name" maxlength="14" placeholder="Enter your name (e.g. Sam)" value="${escapeHtml(state.playerName)}" />
+
+          <button class="btn btn-primary btn-full" id="btn-create">▶ CREATE NEW ROOM</button>
+
+          <div style="text-align:center;color:var(--muted);font-size:12px;font-weight:700;">— OR JOIN A FRIEND'S ROOM —</div>
+
+          <div class="row">
+            <input class="text-input" id="input-code" maxlength="6" placeholder="ROOM CODE" style="text-transform:uppercase;letter-spacing:3px;text-align:center;" value="${escapeHtml(state.joinCodeInput)}" />
+            <button class="btn btn-success" id="btn-join" style="min-width:105px;">JOIN</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderLobby() {
+    const room = state.room;
+    const isHost = room.hostId === room.viewerId;
+    const cfg = room.config;
+    const inviteUrl = `${location.origin}/?room=${room.roomCode}`;
+
+    return `
+      <div class="screen-scroll">
+        <div class="top-bar">
+          <button class="pill-btn" id="btn-leave">← Leave</button>
+          <div class="row">
+            <button class="pill-btn" id="btn-theme">🎨 ${state.theme === "MINIMAL" ? "Minimal" : "Wooden"}</button>
+            <button class="circle-btn" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
+          </div>
+        </div>
+
+        <div class="panel">
+          <span class="section-label">Share This Room</span>
+          <div class="room-code-box">
+            <div>
+              <div style="font-size:10px;color:var(--muted);font-weight:800;">ROOM CODE</div>
+              <div class="room-code-value">${room.roomCode}</div>
+            </div>
+            <button class="btn btn-primary" id="btn-copy-link" data-url="${inviteUrl}">📋 COPY LINK</button>
+          </div>
+
+          <div class="row between">
+            <span class="section-label">Players (${room.seats.length} / 6)</span>
+            ${isHost ? `
+              <div class="row">
+                <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 6 ? "disabled" : ""}>+ AI Bot</button>
+                <button class="pill-btn" id="btn-rem-bot">- Bot</button>
+              </div>
+            ` : ""}
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${room.seats.map(s => `
+              <div class="seat-item">
+                <span>${escapeHtml(s.name)} ${s.id === room.viewerId ? "(You)" : ""}</span>
+                <div class="row">
+                  ${s.id === room.hostId ? `<span class="badge host">HOST</span>` : ""}
+                  ${s.isAi ? `<span class="badge bot">AI BOT</span>` : (s.connected ? `<span class="badge safe">READY</span>` : `<span class="badge out">OFFLINE</span>`)}
+                </div>
+              </div>
+            `).join("")}
+          </div>
+
+          ${isHost ? `
+            <button class="btn btn-primary btn-full" id="btn-start-game" ${room.seats.length < 2 ? "disabled" : ""}>
+              ▶ DEAL CARDS (${room.seats.length} Players)
+            </button>
+
+            <span class="section-label">Match Format</span>
+            <div class="row">
+              ${[["QUICK_GAME", "Quick Game"], ["FIRST_TO_X", "First to Pts"], ["KNOCKOUT", "Knockout"]].map(([k, l]) =>
+                `<div class="chip ${cfg.matchFormat === k ? "selected" : ""}" data-cfg-format="${k}">${l}</div>`
+              ).join("")}
+            </div>
+
+            ${cfg.matchFormat === "FIRST_TO_X" ? `
+              <div class="row between">
+                <span class="section-label">Points to Win</span>
+                <div class="row">
+                  ${[2,3,5,7].map(p => `<div class="chip ${cfg.targetPoints === p ? "selected" : ""}" style="min-width:38px;" data-cfg-pts="${p}">${p}</div>`).join("")}
+                </div>
+              </div>
+            ` : ""}
+
+            <span class="section-label">AI Difficulty</span>
+            <div class="row">
+              ${[["EASY", "Easy"], ["MEDIUM", "Medium"], ["HARD", "Hard"]].map(([k, l]) =>
+                `<div class="chip ${cfg.aiDifficulty === k ? "selected" : ""}" data-cfg-diff="${k}">${l}</div>`
+              ).join("")}
+            </div>
+
+            <span class="section-label">Bot Speed</span>
+            <div class="row">
+              ${[["SLOW", "Slow"], ["NORMAL", "Normal"], ["FAST", "Fast"]].map(([k, l]) =>
+                `<div class="chip ${cfg.gameSpeed === k ? "selected" : ""}" data-cfg-speed="${k}">${l}</div>`
+              ).join("")}
+            </div>
+
+            <div class="row between" style="cursor:pointer;" id="btn-no-assist">
+              <div>
+                <div class="section-label">No Assist Mode</div>
+                <div style="font-size:11px;color:var(--muted);">Cards don't lift — wrong card = back + 1 & lose turn</div>
+              </div>
+              <div class="chip ${cfg.noAssist ? "selected" : ""}" style="flex:0 0 64px;">${cfg.noAssist ? "ON" : "OFF"}</div>
+            </div>
+          ` : `
+            <div style="text-align:center;color:var(--muted);font-size:13px;padding:8px 0;">
+              Waiting for host to deal cards…
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTable() {
+    const room = state.room;
+    const gs = room.gameState;
+    const viewerIdx = gs.players.findIndex(p => p.id === room.viewerId);
+    const bottomIdx = viewerIdx >= 0 ? viewerIdx : 0;
+    const me = gs.players[bottomIdx];
+    const total = gs.players.length;
+    const clockwiseOpps = [];
+    for (let off = 1; off < total; off++) {
+      clockwiseOpps.push(gs.players[(bottomIdx + off) % total]);
+    }
+
+    let leftOpp = null, rightOpp = null, topOpps = [];
+    if (clockwiseOpps.length === 1) topOpps = [clockwiseOpps[0]];
+    else if (clockwiseOpps.length === 2) { leftOpp = clockwiseOpps[0]; rightOpp = clockwiseOpps[1]; }
+    else {
+      leftOpp = clockwiseOpps[0];
+      rightOpp = clockwiseOpps[clockwiseOpps.length - 1];
+      topOpps = clockwiseOpps.slice(1, -1);
+    }
+
+    const curPlayer = gs.players[gs.currentPlayerIndex];
+    const isMyTurn = gs.phase === "PLAYING" && gs.currentPlayerIndex === bottomIdx && !gs.awaitingSuitChoice;
+    const noAssist = gs.config.noAssist;
+    const playableSet = new Set(gs.playableFirstCardIds || []);
+    const selectedCards = state.selectedIds.map(id => me.hand.find(c => c.id === id)).filter(Boolean);
+
+    // Check if knocking can be armed for the current selection
+    const remAfterSel = me.hand.filter(c => !state.selectedIds.includes(c.id));
+    const canArmKnock = isMyTurn && !me.hasKnocked && selectedCards.length > 0 && canWinInOneTurn(remAfterSel);
+    const canPressKnock = gs.canKnockNow || canArmKnock || state.knockArmed;
+
+    // Constant side-gap dynamic overlap for 7+ cards
+    const isLandscape = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
+    const cardW = isLandscape ? 56 : 72;
+    const defaultStep = cardW - 18;
+    const availW = Math.max(cardW, window.innerWidth - 28);
+    const natW = me.hand.length <= 1 ? cardW : cardW + defaultStep * (me.hand.length - 1);
+    let step = defaultStep;
+    if (me.hand.length > 1 && natW > availW) {
+      step = Math.max(14, Math.min(defaultStep, (availW - cardW) / (me.hand.length - 1)));
+    }
+    const marginLeft = Math.round(step - cardW);
+
+    function oppBubble(p) {
+      if (room.thinkingBotId === p.id && room.thinkingCue) {
+        return `<div class="seat-bubble thinking">${escapeHtml(room.thinkingCue)}</div>`;
+      }
+      if (gs.seatBubble && gs.seatBubble.playerId === p.id) {
+        return `<div class="seat-bubble">${escapeHtml(gs.seatBubble.text)}</div>`;
+      }
+      return "";
+    }
+
+    function oppTag(p) {
+      const isTurn = curPlayer.id === p.id && gs.phase === "PLAYING";
+      const countText = p.isEliminated ? "OUT" : (p.isSafeThisRound ? "SAFE" : `${p.cardCount}`);
+      const pts = gs.config.matchFormat === "FIRST_TO_X" ? `<span>${p.points}p</span>` : "";
+      return `
+        <div class="opp-tag ${isTurn ? "turn" : ""}">
+          <span>${escapeHtml(p.name)}</span>
+          <span class="opp-count">${countText}</span>
+          ${pts}
+        </div>
+        ${p.hasKnocked && !p.isEliminated && !p.isSafeThisRound ? `<span class="badge knock">KNOCKING!</span>` : ""}
+        ${oppBubble(p)}
+      `;
+    }
+
+    function renderTopOpp(p) {
+      const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 8);
+      return `
+        <div class="opp-seat">
+          <div class="opp-cards-h">${"<div class='mini-back'></div>".repeat(cnt)}</div>
+          ${oppTag(p)}
+        </div>
+      `;
+    }
+
+    function renderSideOpp(p, isLeft) {
+      const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 7);
+      const stack = `<div class="opp-cards-v" style="margin-${isLeft ? "left" : "right"}:-18px;">${"<div class='mini-back-v'></div>".repeat(cnt)}</div>`;
+      const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
+      return `<div class="side-seat">${isLeft ? stack + meta : meta + stack}</div>`;
+    }
+
+    let promptHtml = "";
+    if (gs.pendingSkipCount > 0) {
+      promptHtml = `<div class="prompt-pill warn">${escapeHtml(curPlayer.name)}: MISS A GO! Play an 8 or tap Miss a Go</div>`;
+    } else if (gs.pendingDrawCount > 0) {
+      promptHtml = `<div class="prompt-pill danger">${escapeHtml(curPlayer.name)}: +${gs.pendingDrawCount} Stack — 2/Black Jack, Red Jack, or Take</div>`;
+    } else if (gs.mustCoverKingSuit) {
+      promptHtml = `<div class="prompt-pill info">${escapeHtml(curPlayer.name)}: Cover King with ${SUIT_NAMES[gs.mustCoverKingSuit]} ${SUIT_SYMBOLS[gs.mustCoverKingSuit]} or Draw</div>`;
+    } else if (!isMyTurn && gs.phase === "PLAYING") {
+      promptHtml = `<div class="prompt-pill">${escapeHtml(curPlayer.name)}'s turn…</div>`;
+    }
+
+    const drawBtnLabel = gs.pendingSkipCount > 0
+      ? "MISS A GO"
+      : gs.pendingDrawCount > 0
+        ? `TAKE +${gs.pendingDrawCount}`
+        : gs.mustCoverKingSuit ? "DRAW 1" : "DRAW";
+
+    const fmtTag = gs.config.matchFormat === "FIRST_TO_X"
+      ? `R${gs.roundNumber} • ${me.points}/${gs.config.targetPoints}`
+      : gs.config.matchFormat === "KNOCKOUT" ? `KO R${gs.roundNumber}` : room.roomCode;
+
+    return `
+      <div class="table-root">
+        <div class="table-top-band">
+          <div class="corner-left">
+            <button class="circle-btn light" id="btn-back-lobby">←</button>
+            <span class="pill-btn" style="padding:5px 10px;font-size:11px;">${fmtTag}</span>
+          </div>
+          <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
+          <div class="corner-right">
+            <button class="circle-btn light" id="btn-theme">🎨</button>
+            <button class="circle-btn light" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
+          </div>
+        </div>
+
+        <div class="table-middle-band">
+          <div class="side-slot left">${leftOpp ? renderSideOpp(leftOpp, true) : ""}</div>
+
+          <div class="center-ring-col">
+            <div class="center-ring-wrap">
+              ${renderRingSVG(gs.direction)}
+              <div class="piles-row">
+                <div class="pile-slot" id="pile-draw">
+                  <div class="card pile-card back"><div class="card-back-inner"><span class="deck-count">${gs.drawPileCount}</span></div></div>
+                  ${gs.pendingDrawCount > 0 ? `<span class="stack-badge">+${gs.pendingDrawCount}</span>` : ""}
+                </div>
+                <div class="pile-slot" id="pile-discard">
+                  ${gs.discardTop ? renderCardHTML(gs.discardTop, { pile: true, style: "transform:rotate(8deg);" }) : ""}
+                </div>
+              </div>
+              <div class="suit-pill">
+                <span style="color:${RED_SUITS.has(gs.activeSuit) ? "#FF5252" : "#FFF"};font-size:14px;">${SUIT_SYMBOLS[gs.activeSuit]}</span>
+                <span>${SUIT_NAMES[gs.activeSuit]}</span>
+              </div>
+            </div>
+            <div class="you-tab ${isMyTurn ? "turn" : ""}">
+              <span>${escapeHtml(me.name.toUpperCase())}</span>
+              <span>${me.cardCount}</span>
+            </div>
+          </div>
+
+          <div class="side-slot right">${rightOpp ? renderSideOpp(rightOpp, false) : ""}</div>
+        </div>
+
+        <div class="table-bottom-band">
+          ${promptHtml}
+          <div class="action-bar">
+            <button class="btn ${gs.pendingDrawCount > 0 ? "btn-danger" : "btn-ghost"}" id="btn-draw" ${!isMyTurn ? "disabled" : ""}>${drawBtnLabel}</button>
+            <button class="btn btn-success" id="btn-play" ${(!isMyTurn || !selectedCards.length) ? "disabled" : ""}>PLAY${selectedCards.length > 1 ? ` (${selectedCards.length})` : ""}</button>
+            <button class="btn btn-knock ${(me.hasKnocked || state.knockArmed) ? "active" : ""}" id="btn-knock" ${(!canPressKnock || me.hasKnocked) ? "disabled" : ""}>
+              🔔 ${me.hasKnocked ? "KNOCKED!" : state.knockArmed ? "KNOCK ON" : "KNOCKING"}
+            </button>
+            <button class="btn btn-ghost" id="btn-sort">⇅ ${state.sortBySuit ? "SUIT" : "RANK"}</button>
+          </div>
+
+          <div class="hand-wrap" id="hand-wrap">
+            <div class="hand-inner" id="hand-inner">
+              ${me.hand.map((c, idx) => {
+                const selIdx = state.selectedIds.indexOf(c.id);
+                const isSel = selIdx >= 0;
+                const isPlayableHint = !noAssist && isMyTurn && (
+                  selectedCards.length > 0
+                    ? (!isSel && canChainCards([...selectedCards, c]))
+                    : playableSet.has(c.id)
+                );
+                const ml = idx === 0 ? "" : `margin-left:${marginLeft}px;`;
+                return renderCardHTML(c, {
+                  cardId: true,
+                  index: idx,
+                  playable: isPlayableHint,
+                  selected: isSel,
+                  dimmed: !noAssist && isMyTurn && !isPlayableHint && !isSel,
+                  order: isSel ? selIdx + 1 : 0,
+                  style: ml,
+                });
+              }).join("")}
+            </div>
+          </div>
+        </div>
+
+        ${state.showRecent ? `
+          <div class="recent-card" id="recent-card">
+            <div class="section-label" style="margin-bottom:5px;">Recent Plays</div>
+            ${gs.recentMoves.length ? [...gs.recentMoves].reverse().map(m => `<div style="font-size:12px;margin:2px 0;">• ${escapeHtml(m)}</div>`).join("") : `<div style="font-size:12px;color:var(--muted);">No moves yet</div>`}
+          </div>
+        ` : ""}
+
+        ${state.activePopup ? renderPopupHTML(state.activePopup) : ""}
+        ${(gs.awaitingSuitChoice && gs.currentPlayerIndex === bottomIdx && gs.phase === "PLAYING") ? renderSuitPickerHTML() : ""}
+        ${(gs.phase === "ROUND_OVER" || gs.phase === "MATCH_OVER") ? renderEndModalHTML(room, gs) : ""}
+      </div>
+    `;
+  }
+
+  function renderPopupHTML(ev) {
+    const colors = {
+      PICK_UP_STACK: "#DC2626", KNOCKING_PENALTY: "#DC2626", WRONG_CARD_PENALTY: "#DC2626",
+      CANCELLED: "#16A34A", SAFE: "#16A34A", MISS_A_GO: "#D97706",
+      REVERSE: "#7C3AED", COVER_KING: "#1D4ED8", SUIT_CHANGE: "#0F172A",
+      KNOCKING: "#FACC15", WIN: "#FACC15",
+    };
+    const bg = colors[ev.type] || "#1E293B";
+    const fg = (ev.type === "KNOCKING" || ev.type === "WIN") ? "#0F172A" : "#FFFFFF";
+    return `
+      <div class="popup-banner" style="background:${bg};color:${fg};">
+        <div class="popup-title">${escapeHtml(ev.title)}</div>
+        ${ev.subtitle ? `<div class="popup-sub">${escapeHtml(ev.subtitle)}</div>` : ""}
+      </div>
+    `;
+  }
+
+  function renderSuitPickerHTML() {
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div class="section-label" style="font-size:15px;">Choose the New Suit</div>
+          <div class="row" style="gap:12px;margin-top:6px;">
+            ${["SPADES","CLUBS","HEARTS","DIAMONDS"].map(s => `
+              <button class="suit-choice-btn" data-pick-suit="${s}" style="color:${RED_SUITS.has(s) ? "#D62828" : "#141821"};">${SUIT_SYMBOLS[s]}</button>
+            `).join("")}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderEndModalHTML(room, gs) {
+    const isHost = room.hostId === room.viewerId;
+    const isMatchOver = gs.phase === "MATCH_OVER";
+    const winner = gs.players.find(p => p.id === gs.matchWinnerId);
+    const ko = gs.players.find(p => p.id === gs.eliminatedThisRoundId);
+    const title = (isMatchOver && winner) ? `${winner.name.toUpperCase()} WINS!`
+      : ko ? `${ko.name.toUpperCase()} KNOCKED OUT!` : `ROUND ${gs.roundNumber} COMPLETE`;
+
+    const last5 = gs.lastFiveCards || [];
+    return `
+      <div class="modal-backdrop">
+        <div class="modal-card">
+          <div style="font-size:22px;font-weight:900;color:var(--accent);text-align:center;">${escapeHtml(title)}</div>
+
+          ${last5.length ? `
+            <div class="section-label">Last ${last5.length} Cards Played</div>
+            <div class="row wrap" style="justify-content:center;gap:6px;">
+              ${last5.map((c, i) => `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"} ${i === last5.length - 1 ? "highlight" : ""}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`).join("")}
+            </div>
+          ` : ""}
+
+          <div style="width:100%;display:flex;flex-direction:column;gap:8px;margin-top:4px;">
+            ${gs.players.map(p => {
+              const right = gs.config.matchFormat === "KNOCKOUT"
+                ? (p.isEliminated ? "ELIMINATED" : "SURVIVED")
+                : gs.config.matchFormat === "FIRST_TO_X"
+                  ? `${p.points} / ${gs.config.targetPoints} pts`
+                  : (p.id === gs.matchWinnerId ? "WINNER" : `${p.hand.length} left`);
+              return `
+                <div style="background:rgba(255,255,255,0.1);border-radius:12px;padding:8px 12px;">
+                  <div class="row between">
+                    <strong style="font-size:14px;">${escapeHtml(p.name)}</strong>
+                    <strong style="font-size:13px;color:${p.isEliminated ? "var(--danger)" : "var(--accent)"};">${right}</strong>
+                  </div>
+                  ${p.hand.length ? `
+                    <div class="row wrap" style="gap:4px;margin-top:6px;">
+                      ${p.hand.map(c => `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`).join("")}
+                    </div>
+                  ` : ""}
+                </div>
+              `;
+            }).join("")}
+          </div>
+
+          ${isHost ? `
+            <div class="row" style="width:100%;margin-top:6px;">
+              <button class="btn btn-ghost" style="flex:1;" id="btn-to-lobby">LOBBY</button>
+              <button class="btn btn-primary" style="flex:1;" id="${isMatchOver ? "btn-play-again" : "btn-next-round"}">
+                ${isMatchOver ? "PLAY AGAIN" : "NEXT ROUND"}
+              </button>
+            </div>
+          ` : `<div style="font-size:12px;color:var(--muted);">Waiting for host…</div>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderRulesModal() {
+    const items = [
+      ["Setup", "52-card deck, 7 cards each. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
+      ["Sets & Chains", "Drop multiple same-rank cards, chain 2s + Jacks together, or chain King(s) + same-suit cover."],
+      ["2s (+2) & Black Jacks (+5)", "Stackable together! Red Jacks (♦/♥) cancel every 2 / Black Jack before them."],
+      ["8s (Miss a Go)", "Skips next player(s); deflect with an 8 to pass 1 skip forward. Returns to you in 1v1."],
+      ["Queens & Kings", "Queens reverse (returns to you in 1v1). Kings must be covered with same suit (or mid-game Ace); can't win on King."],
+      ["Aces", "Wild mid-game (except on active 2/Black Jack/8). Finishing Ace(s) must have matching bottom Ace (#1) or top Ace."],
+      ["Knocking & Mistakes", "Press KNOCKING when 1 turn from winning! Forgetting or playing wrong cards returns your cards + draws 1."],
+      ["Controls", "Tap to select, double-tap or flick UP to play, press-and-hold + drag left/right to sort your hand!"],
+    ];
+    return `
+      <div class="modal-backdrop" id="rules-backdrop">
+        <div class="modal-card" style="align-items:flex-start;">
+          <div class="row between" style="width:100%;">
+            <span class="section-label" style="font-size:15px;">How to Play</span>
+            <button class="pill-btn" id="btn-close-rules">Close</button>
+          </div>
+          ${items.map(([t, b]) => `
+            <div style="width:100%;background:rgba(255,255,255,0.08);border-radius:10px;padding:9px 11px;">
+              <div style="font-size:13px;font-weight:800;color:var(--accent);">${t}</div>
+              <div style="font-size:12px;line-height:1.45;margin-top:2px;">${b}</div>
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  function escapeHtml(s) {
+    return String(s || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+  }
+
+  function bindEvents() {
+    const byId = (id) => document.getElementById(id);
+
+    byId("btn-theme")?.addEventListener("click", () => {
+      state.theme = state.theme === "MINIMAL" ? "WOODEN" : "MINIMAL";
+      localStorage.setItem("bj_theme", state.theme);
+      applyTheme();
+      render();
+    });
+
+    byId("btn-sound")?.addEventListener("click", () => {
+      state.soundEnabled = !state.soundEnabled;
+      window.soundFX.enabled = state.soundEnabled;
+      render();
+    });
+
+    byId("btn-rules")?.addEventListener("click", () => { state.showRules = true; render(); });
+    byId("btn-close-rules")?.addEventListener("click", () => { state.showRules = false; render(); });
+
+    // Home events
+    byId("input-name")?.addEventListener("input", (e) => {
+      state.playerName = e.target.value;
+      localStorage.setItem("bj_player_name", state.playerName);
+    });
+    byId("input-code")?.addEventListener("input", (e) => {
+      state.joinCodeInput = e.target.value.toUpperCase();
+    });
+    byId("btn-create")?.addEventListener("click", () => {
+      const name = (state.playerName || "Player 1").trim();
+      localStorage.setItem("bj_player_name", name);
+      send({ type: "create_room", playerId, name });
+    });
+    byId("btn-join")?.addEventListener("click", () => {
+      const code = state.joinCodeInput.trim().toUpperCase();
+      if (!code) { showToast("Enter a room code!"); return; }
+      const name = (state.playerName || "Player").trim();
+      localStorage.setItem("bj_player_name", name);
+      send({ type: "join_room", roomCode: code, playerId, name });
+    });
+
+    // Lobby events
+    byId("btn-leave")?.addEventListener("click", () => {
+      state.room = null;
+      state.lastRoomCode = "";
+      sessionStorage.removeItem("bj_last_room");
+      if (state.ws) state.ws.close();
+      render();
+    });
+    byId("btn-copy-link")?.addEventListener("click", async (e) => {
+      const url = e.currentTarget.dataset.url;
+      try {
+        if (navigator.share) {
+          await navigator.share({ title: "Join my Blackjack table!", text: `Join room ${state.room.roomCode}`, url });
+        } else {
+          await navigator.clipboard.writeText(url);
+          showToast("Invite link copied!");
+        }
+      } catch {
+        showToast(`Share code: ${state.room.roomCode}`);
+      }
+    });
+    byId("btn-add-bot")?.addEventListener("click", () => send({ type: "add_bot" }));
+    byId("btn-rem-bot")?.addEventListener("click", () => send({ type: "remove_bot" }));
+    byId("btn-start-game")?.addEventListener("click", () => send({ type: "start_game" }));
+
+    document.querySelectorAll("[data-cfg-format]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "update_config", config: { matchFormat: el.dataset.cfgFormat } }))
+    );
+    document.querySelectorAll("[data-cfg-pts]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "update_config", config: { targetPoints: Number(el.dataset.cfgPts) } }))
+    );
+    document.querySelectorAll("[data-cfg-diff]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "update_config", config: { aiDifficulty: el.dataset.cfgDiff } }))
+    );
+    document.querySelectorAll("[data-cfg-speed]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "update_config", config: { gameSpeed: el.dataset.cfgSpeed } }))
+    );
+    byId("btn-no-assist")?.addEventListener("click", () =>
+      send({ type: "update_config", config: { noAssist: !state.room.config.noAssist } })
+    );
+
+    // Table events
+    byId("btn-back-lobby")?.addEventListener("click", () => {
+      if (state.room && state.room.hostId === state.room.viewerId) {
+        send({ type: "return_to_lobby" });
+      } else {
+        state.room = null;
+        sessionStorage.removeItem("bj_last_room");
+        if (state.ws) state.ws.close();
+        render();
+      }
+    });
+
+    const handleDraw = () => {
+      const gs = state.room?.gameState;
+      if (!gs) return;
+      if (gs.pendingSkipCount > 0) send({ type: "accept_skip" });
+      else send({ type: "draw_card" });
+    };
+    byId("btn-draw")?.addEventListener("click", handleDraw);
+    byId("pile-draw")?.addEventListener("click", handleDraw);
+
+    byId("pile-discard")?.addEventListener("click", () => {
+      state.showRecent = !state.showRecent;
+      render();
+      clearTimeout(recentTimer);
+      if (state.showRecent) {
+        recentTimer = setTimeout(() => { state.showRecent = false; render(); }, 4200);
+      }
+    });
+    byId("recent-card")?.addEventListener("click", () => { state.showRecent = false; render(); });
+
+    byId("btn-play")?.addEventListener("click", () => {
+      if (!state.selectedIds.length) return;
+      send({ type: "play_cards", cardIds: state.selectedIds, declareKnocking: state.knockArmed });
+    });
+
+    byId("btn-knock")?.addEventListener("click", () => {
+      const gs = state.room?.gameState;
+      if (!gs) return;
+      if (gs.canKnockNow) {
+        send({ type: "call_knocking" });
+      } else {
+        window.soundFX.playKnock();
+        state.knockArmed = !state.knockArmed;
+        render();
+      }
+    });
+
+    byId("btn-sort")?.addEventListener("click", () => {
+      state.sortBySuit = !state.sortBySuit;
+      send({ type: "sort_hand", bySuit: state.sortBySuit });
+    });
+
+    document.querySelectorAll("[data-pick-suit]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "choose_suit", suit: el.dataset.pickSuit }))
+    );
+
+    byId("btn-next-round")?.addEventListener("click", () => send({ type: "next_round" }));
+    byId("btn-play-again")?.addEventListener("click", () => send({ type: "start_game" }));
+    byId("btn-to-lobby")?.addEventListener("click", () => send({ type: "return_to_lobby" }));
+
+    // Interactive hand cards: Tap, Double-Tap, Flick-Up to play, Hold+Drag to sort!
+    const handCards = document.querySelectorAll("#hand-inner .card[data-card-id]");
+    const handCount = handCards.length;
+    const isLand = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
+    const cW = isLand ? 56 : 72;
+    const defStep = cW - 18;
+    const avW = Math.max(cW, window.innerWidth - 28);
+    const nW = handCount <= 1 ? cW : cW + defStep * (handCount - 1);
+    const curStepPx = (handCount > 1 && nW > avW)
+      ? Math.max(16, Math.min(defStep, (avW - cW) / (handCount - 1)))
+      : defStep;
+
+    handCards.forEach(el => {
+      const cid = el.dataset.cardId;
+      const idx = Number(el.dataset.index);
+
+      let startX = 0, startY = 0, longPressTimer = null, isReordering = false, isFlicking = false, activePointerId = null;
+
+      el.addEventListener("contextmenu", (e) => e.preventDefault());
+
+      el.addEventListener("pointerdown", (e) => {
+        activePointerId = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        isReordering = false;
+        isFlicking = false;
+        try { el.setPointerCapture(e.pointerId); } catch {}
+        longPressTimer = setTimeout(() => {
+          isReordering = true;
+          el.classList.add("dragging");
+          el.style.transform = "translateY(-30px) scale(1.08)";
+          el.style.zIndex = "25";
+          window.soundFX.playFlick();
+          if (navigator.vibrate) navigator.vibrate(15);
+        }, 280);
+      });
+
+      el.addEventListener("pointermove", (e) => {
+        if (activePointerId !== e.pointerId) return;
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+        if (!isReordering && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+          clearTimeout(longPressTimer);
+          if (dy < -14 && Math.abs(dy) > Math.abs(dx)) {
+            isFlicking = true;
+          }
+        }
+        if (isFlicking) {
+          el.style.transform = `translateY(${Math.min(0, dy - 14)}px) scale(1.05)`;
+        } else if (isReordering) {
+          el.style.transform = `translate(${dx}px, -30px) scale(1.08)`;
+        }
+      });
+
+      const finishGesture = (e) => {
+        if (activePointerId !== e.pointerId) return;
+        activePointerId = null;
+        clearTimeout(longPressTimer);
+        try { el.releasePointerCapture(e.pointerId); } catch {}
+        el.classList.remove("dragging");
+
+        const dx = e.clientX - startX;
+        const dy = e.clientY - startY;
+
+        if (isReordering) {
+          isReordering = false;
+          const shift = Math.round(dx / Math.max(20, curStepPx));
+          if (shift !== 0) {
+            const me = state.room?.gameState?.players.find(p => p.id === state.room.viewerId);
+            if (me) {
+              const target = Math.max(0, Math.min(me.hand.length - 1, idx + shift));
+              if (target !== idx) {
+                // Optimistically reorder locally for instant feel before server echoes back
+                const [moved] = me.hand.splice(idx, 1);
+                me.hand.splice(target, 0, moved);
+                send({ type: "reorder_hand", fromIndex: idx, toIndex: target });
+              }
+            }
+          }
+          render();
+          return;
+        }
+
+        if (isFlicking) {
+          isFlicking = false;
+          if (dy <= -44) {
+            const toPlay = (state.selectedIds.includes(cid) && state.selectedIds.length > 1)
+              ? state.selectedIds : [cid];
+            send({ type: "play_cards", cardIds: toPlay, declareKnocking: state.knockArmed });
+          } else {
+            render();
+          }
+          return;
+        }
+
+        // Normal Tap / Double-Tap
+        if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
+          handleCardTap(cid);
+        } else {
+          render();
+        }
+      };
+
+      el.addEventListener("pointerup", finishGesture);
+      el.addEventListener("pointercancel", () => {
+        activePointerId = null;
+        clearTimeout(longPressTimer);
+        el.classList.remove("dragging");
+        render();
+      });
+    });
+  }
+
+  function handleCardTap(cid) {
+    const gs = state.room?.gameState;
+    if (!gs || gs.phase !== "PLAYING" || gs.awaitingSuitChoice) return;
+    const me = gs.players.find(p => p.id === state.room.viewerId);
+    if (!me || gs.players[gs.currentPlayerIndex].id !== me.id) return;
+
+    const now = Date.now();
+    const isDouble = lastTapId === cid && (now - lastTapTime) <= 420;
+    lastTapId = cid;
+    lastTapTime = now;
+
+    if (isDouble && state.selectedIds.length === 1 && state.selectedIds[0] === cid) {
+      lastTapId = null;
+      send({ type: "play_cards", cardIds: [cid], declareKnocking: state.knockArmed });
+      return;
+    }
+
+    window.soundFX.playFlick();
+    const handMap = Object.fromEntries(me.hand.map(c => [c.id, c]));
+    if (state.selectedIds.includes(cid)) {
+      const idx = state.selectedIds.indexOf(cid);
+      const without = state.selectedIds.filter(id => id !== cid);
+      state.selectedIds = (!without.length || canChainCards(without.map(id => handMap[id])))
+        ? without : state.selectedIds.slice(0, idx);
+    } else if (!state.selectedIds.length) {
+      state.selectedIds = [cid];
+    } else {
+      const candidate = [...state.selectedIds, cid].map(id => handMap[id]);
+      state.selectedIds = canChainCards(candidate) ? [...state.selectedIds, cid] : [cid];
+    }
+    render();
+  }
+
+  function render() {
+    const root = document.getElementById("app");
+    let html = "";
+    if (!state.room) html = renderHome();
+    else if (!state.room.inGame) html = renderLobby();
+    else html = renderTable();
+
+    if (state.showRules) html += renderRulesModal();
+    if (state.toast) html += `<div class="toast">${escapeHtml(state.toast)}</div>`;
+
+    root.innerHTML = html;
+    bindEvents();
+  }
+
+  window.addEventListener("resize", () => { if (state.room?.inGame) render(); });
+  render();
+})();
