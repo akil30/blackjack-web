@@ -85,9 +85,47 @@
     return false;
   }
 
+  let heartbeatTimer = null;
+  let pongTimeout = null;
+
+  function stopHeartbeat() {
+    clearInterval(heartbeatTimer);
+    clearTimeout(pongTimeout);
+    heartbeatTimer = null;
+    pongTimeout = null;
+  }
+
+  function startHeartbeat(ws) {
+    stopHeartbeat();
+    heartbeatTimer = setInterval(() => {
+      if (state.ws !== ws || ws.readyState !== WebSocket.OPEN) {
+        stopHeartbeat();
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: "ping" }));
+        clearTimeout(pongTimeout);
+        pongTimeout = setTimeout(() => {
+          // Half-open zombie socket detected -> force clean reconnect!
+          if (state.ws === ws) {
+            try { ws.close(); } catch {}
+          }
+        }, 5500);
+      } catch {
+        try { ws.close(); } catch {}
+      }
+    }, 15000);
+  }
+
   function connectWS(onOpenCallback) {
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       if (onOpenCallback) onOpenCallback();
+      return;
+    }
+    if (state.ws && state.ws.readyState === WebSocket.CONNECTING) {
+      if (onOpenCallback) {
+        state.ws.addEventListener("open", onOpenCallback, { once: true });
+      }
       return;
     }
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -95,6 +133,11 @@
     state.ws = ws;
 
     ws.onopen = () => {
+      if (state.ws !== ws) {
+        try { ws.close(); } catch {}
+        return;
+      }
+      startHeartbeat(ws);
       if (onOpenCallback) onOpenCallback();
       else if (state.lastRoomCode) {
         send({ type: "join_room", roomCode: state.lastRoomCode, playerId, name: state.playerName || "Player" });
@@ -103,6 +146,10 @@
 
     ws.onmessage = (ev) => {
       const data = JSON.parse(ev.data);
+      if (data.type === "pong") {
+        clearTimeout(pongTimeout);
+        return;
+      }
       if (data.type === "error") {
         showToast(data.message);
         return;
@@ -136,12 +183,41 @@
     };
 
     ws.onclose = () => {
-      if (state.room) {
-        clearTimeout(state.reconnectTimer);
-        state.reconnectTimer = setTimeout(() => connectWS(), 1500);
+      if (state.ws === ws) {
+        stopHeartbeat();
+        state.ws = null;
+        if (state.lastRoomCode) {
+          clearTimeout(state.reconnectTimer);
+          state.reconnectTimer = setTimeout(() => connectWS(), 1200);
+        }
       }
     };
   }
+
+  // Instantly resync when returning from WhatsApp/Messages or unlocking phone!
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && state.lastRoomCode) {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+        connectWS();
+      } else {
+        try {
+          state.ws.send(JSON.stringify({ type: "ping" }));
+          clearTimeout(pongTimeout);
+          pongTimeout = setTimeout(() => {
+            try { state.ws?.close(); } catch {}
+          }, 3500);
+        } catch {
+          connectWS();
+        }
+      }
+    }
+  });
+
+  window.addEventListener("online", () => {
+    if (state.lastRoomCode && (!state.ws || state.ws.readyState !== WebSocket.OPEN)) {
+      connectWS();
+    }
+  });
 
   function send(payload) {
     window.soundFX.unlock();
