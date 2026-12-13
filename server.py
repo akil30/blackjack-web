@@ -88,6 +88,10 @@ class Room:
         st = self.game_state
         reveal_all = st["phase"] in ("ROUND_OVER", "MATCH_OVER")
         viewer_idx = next((i for i, p in enumerate(st["players"]) if p["id"] == viewer_id), -1)
+        is_spectator = (
+            viewer_idx >= 0
+            and (st["players"][viewer_idx]["isEliminated"] or st["players"][viewer_idx]["isSafeThisRound"])
+        )
 
         projected_players = []
         for idx, p in enumerate(st["players"]):
@@ -100,7 +104,7 @@ class Room:
                     "isAi": p["isAi"],
                     "connected": True if p["isAi"] else bool(seat_meta and seat_meta.get("connected", True)),
                     "cardCount": len(p["hand"]),
-                    "hand": p["hand"] if (is_viewer or reveal_all) else [],
+                    "hand": p["hand"] if (is_viewer or reveal_all or is_spectator) else [],
                     "points": p["points"],
                     "isEliminated": p["isEliminated"],
                     "isSafeThisRound": p["isSafeThisRound"],
@@ -149,6 +153,7 @@ class Room:
             "eventCounter": st["eventCounter"],
             "playableFirstCardIds": playable_first_ids,
             "canKnockNow": can_knock_now,
+            "canSpectateCards": is_spectator,
         }
 
 
