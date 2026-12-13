@@ -25,6 +25,7 @@
     knockArmed: false,
     sortBySuit: false,
     showRecent: false,
+    revealSpectatorCards: false,
     activePopup: null,
     lastEventIdSeen: 0,
     toast: null,
@@ -126,6 +127,9 @@
         if (!gs || (prevRoom?.gameState?.eventCounter !== gs.eventCounter)) {
           state.selectedIds = [];
           state.knockArmed = false;
+        }
+        if (!gs || !gs.canSpectateCards) {
+          state.revealSpectatorCards = false;
         }
         render();
       }
@@ -468,7 +472,20 @@
       `;
     }
 
+    const revealOthers = Boolean(gs.canSpectateCards && state.revealSpectatorCards);
+
     function renderTopOpp(p) {
+      if (revealOthers && p.hand && p.hand.length && !p.isEliminated) {
+        const chips = p.hand.map(c =>
+          `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`
+        ).join("");
+        return `
+          <div class="opp-seat">
+            <div class="row wrap" style="justify-content:center;gap:3px;max-width:210px;">${chips}</div>
+            ${oppTag(p)}
+          </div>
+        `;
+      }
       const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 8);
       return `
         <div class="opp-seat">
@@ -479,6 +496,14 @@
     }
 
     function renderSideOpp(p, isLeft) {
+      if (revealOthers && p.hand && p.hand.length && !p.isEliminated) {
+        const chips = p.hand.slice(0, 8).map(c =>
+          `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`
+        ).join("");
+        const stack = `<div style="display:flex;flex-direction:column;gap:3px;">${chips}</div>`;
+        const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
+        return `<div class="side-seat">${isLeft ? stack + meta : meta + stack}</div>`;
+      }
       const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 7);
       const stack = `<div class="opp-cards-v" style="margin-${isLeft ? "left" : "right"}:-18px;">${"<div class='mini-back-v'></div>".repeat(cnt)}</div>`;
       const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
@@ -515,6 +540,7 @@
           </div>
           <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
           <div class="corner-right">
+            ${gs.canSpectateCards ? `<button class="circle-btn light" id="btn-spectate-eye" style="background:${revealOthers ? "#FACC15" : "var(--accent)"};" title="Show/Hide Cards">${revealOthers ? "👁" : "🙈"}</button>` : ""}
             <button class="circle-btn light" id="btn-theme">🎨</button>
             <button class="circle-btn light" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
           </div>
@@ -737,6 +763,11 @@
       render();
     });
 
+    byId("btn-spectate-eye")?.addEventListener("click", () => {
+      state.revealSpectatorCards = !state.revealSpectatorCards;
+      render();
+    });
+
     byId("btn-rules")?.addEventListener("click", () => { state.showRules = true; render(); });
     byId("btn-close-rules")?.addEventListener("click", () => { state.showRules = false; render(); });
 
@@ -864,7 +895,7 @@
     byId("btn-to-lobby")?.addEventListener("click", () => send({ type: "return_to_lobby" }));
 
     // Interactive hand cards: Tap, Double-Tap, Flick-Up to play, Hold+Drag to sort!
-    const handCards = document.querySelectorAll("#hand-inner .card[data-card-id]");
+    const handCards = Array.from(document.querySelectorAll("#hand-inner .card[data-card-id]"));
     const handCount = handCards.length;
     const isLand = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
     const cW = isLand ? 56 : 72;
@@ -875,79 +906,95 @@
       ? Math.max(16, Math.min(defStep, (avW - cW) / (handCount - 1)))
       : defStep;
 
-    handCards.forEach(el => {
+    handCards.forEach((el, idx) => {
       const cid = el.dataset.cardId;
-      const idx = Number(el.dataset.index);
+      let startX = 0, startY = 0, longPressTimer = null;
+      let isReordering = false, isFlicking = false, activePointerId = null;
+      let slotCenters = [];
+      let currentTargetIdx = idx;
 
-      let startX = 0, startY = 0, longPressTimer = null, isReordering = false, isFlicking = false, activePointerId = null;
+      const blockTouchScroll = (e) => {
+        if (isReordering || isFlicking) e.preventDefault();
+      };
 
-      el.addEventListener("contextmenu", (e) => e.preventDefault());
+      const updateReorderVisuals = (clientX) => {
+        const dx = clientX - startX;
+        el.style.transform = `translate(${dx}px, -30px) scale(1.08)`;
+        // Find closest slot center to finger X
+        let bestIdx = idx;
+        let bestDist = Infinity;
+        for (let i = 0; i < slotCenters.length; i++) {
+          const d = Math.abs(clientX - slotCenters[i]);
+          if (d < bestDist) { bestDist = d; bestIdx = i; }
+        }
+        if (bestIdx !== currentTargetIdx) {
+          currentTargetIdx = bestIdx;
+          if (navigator.vibrate) navigator.vibrate(8);
+          handCards.forEach((other, j) => {
+            if (j === idx) return;
+            if (idx < currentTargetIdx && j > idx && j <= currentTargetIdx) {
+              other.style.transform = `translateX(${-curStepPx}px)`;
+            } else if (idx > currentTargetIdx && j >= currentTargetIdx && j < idx) {
+              other.style.transform = `translateX(${curStepPx}px)`;
+            } else {
+              other.style.transform = "";
+            }
+          });
+        }
+      };
 
-      el.addEventListener("pointerdown", (e) => {
-        activePointerId = e.pointerId;
-        startX = e.clientX;
-        startY = e.clientY;
-        isReordering = false;
-        isFlicking = false;
-        try { el.setPointerCapture(e.pointerId); } catch {}
-        longPressTimer = setTimeout(() => {
-          isReordering = true;
-          el.classList.add("dragging");
-          el.style.transform = "translateY(-30px) scale(1.08)";
-          el.style.zIndex = "25";
-          window.soundFX.playFlick();
-          if (navigator.vibrate) navigator.vibrate(15);
-        }, 280);
-      });
-
-      el.addEventListener("pointermove", (e) => {
+      const onWindowMove = (e) => {
         if (activePointerId !== e.pointerId) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
-        if (!isReordering && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+        if (!isReordering && !isFlicking && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
           clearTimeout(longPressTimer);
           if (dy < -14 && Math.abs(dy) > Math.abs(dx)) {
             isFlicking = true;
           }
         }
-        if (isFlicking) {
+        if (isReordering) {
+          updateReorderVisuals(e.clientX);
+        } else if (isFlicking) {
           el.style.transform = `translateY(${Math.min(0, dy - 14)}px) scale(1.05)`;
-        } else if (isReordering) {
-          el.style.transform = `translate(${dx}px, -30px) scale(1.08)`;
         }
-      });
+      };
 
-      const finishGesture = (e) => {
+      const cleanupListeners = () => {
+        clearTimeout(longPressTimer);
+        window.removeEventListener("pointermove", onWindowMove);
+        window.removeEventListener("pointerup", onWindowUp);
+        window.removeEventListener("pointercancel", onWindowCancel);
+        document.removeEventListener("touchmove", blockTouchScroll);
+        el.classList.remove("dragging");
+      };
+
+      const onWindowUp = (e) => {
         if (activePointerId !== e.pointerId) return;
         activePointerId = null;
-        clearTimeout(longPressTimer);
-        try { el.releasePointerCapture(e.pointerId); } catch {}
-        el.classList.remove("dragging");
-
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
+        const wasReordering = isReordering;
+        const wasFlicking = isFlicking;
+        const finalTarget = currentTargetIdx;
+        isReordering = false;
+        isFlicking = false;
+        cleanupListeners();
 
-        if (isReordering) {
-          isReordering = false;
-          const shift = Math.round(dx / Math.max(20, curStepPx));
-          if (shift !== 0) {
+        if (wasReordering) {
+          if (finalTarget !== idx) {
             const me = state.room?.gameState?.players.find(p => p.id === state.room.viewerId);
             if (me) {
-              const target = Math.max(0, Math.min(me.hand.length - 1, idx + shift));
-              if (target !== idx) {
-                // Optimistically reorder locally for instant feel before server echoes back
-                const [moved] = me.hand.splice(idx, 1);
-                me.hand.splice(target, 0, moved);
-                send({ type: "reorder_hand", fromIndex: idx, toIndex: target });
-              }
+              const [moved] = me.hand.splice(idx, 1);
+              me.hand.splice(finalTarget, 0, moved);
+              send({ type: "reorder_hand", fromIndex: idx, toIndex: finalTarget });
             }
           }
           render();
           return;
         }
 
-        if (isFlicking) {
-          isFlicking = false;
+        if (wasFlicking) {
           if (dy <= -44) {
             const toPlay = (state.selectedIds.includes(cid) && state.selectedIds.length > 1)
               ? state.selectedIds : [cid];
@@ -958,7 +1005,6 @@
           return;
         }
 
-        // Normal Tap / Double-Tap
         if (Math.abs(dx) < 12 && Math.abs(dy) < 12) {
           handleCardTap(cid);
         } else {
@@ -966,12 +1012,42 @@
         }
       };
 
-      el.addEventListener("pointerup", finishGesture);
-      el.addEventListener("pointercancel", () => {
+      const onWindowCancel = () => {
+        if (activePointerId === null) return;
         activePointerId = null;
-        clearTimeout(longPressTimer);
-        el.classList.remove("dragging");
+        isReordering = false;
+        isFlicking = false;
+        cleanupListeners();
         render();
+      };
+
+      el.addEventListener("contextmenu", (e) => e.preventDefault());
+
+      el.addEventListener("pointerdown", (e) => {
+        activePointerId = e.pointerId;
+        startX = e.clientX;
+        startY = e.clientY;
+        isReordering = false;
+        isFlicking = false;
+        currentTargetIdx = idx;
+        slotCenters = handCards.map(c => {
+          const r = c.getBoundingClientRect();
+          return r.left + r.width / 2;
+        });
+
+        window.addEventListener("pointermove", onWindowMove);
+        window.addEventListener("pointerup", onWindowUp);
+        window.addEventListener("pointercancel", onWindowCancel);
+        document.addEventListener("touchmove", blockTouchScroll, { passive: false });
+
+        longPressTimer = setTimeout(() => {
+          isReordering = true;
+          el.classList.add("dragging");
+          el.style.transform = "translateY(-30px) scale(1.08)";
+          el.style.zIndex = "30";
+          window.soundFX.playFlick();
+          if (navigator.vibrate) navigator.vibrate(15);
+        }, 260);
       });
     });
   }

@@ -642,8 +642,8 @@ body.theme-wooden {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  overflow-x: auto;
-  overflow-y: visible;
+  overflow: visible;
+  touch-action: none;
 }
 .hand-inner {
   display: flex;
