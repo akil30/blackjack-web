@@ -169,17 +169,19 @@ def generate_room_code() -> str:
 
 
 async def broadcast_room(room: Room):
-    dead: List[str] = []
+    dead: List[tuple[str, WebSocket]] = []
     for pid, ws in list(room.sockets.items()):
         try:
             await ws.send_json(room.to_lobby_payload(pid))
         except Exception:
-            dead.append(pid)
-    for pid in dead:
-        room.sockets.pop(pid, None)
-        for s in room.seats:
-            if s["id"] == pid:
-                s["connected"] = False
+            dead.append((pid, ws))
+    for pid, ws in dead:
+        # Only remove if this exact socket is still the active one for pid!
+        if room.sockets.get(pid) is ws:
+            room.sockets.pop(pid, None)
+            for s in room.seats:
+                if s["id"] == pid:
+                    s["connected"] = False
 
 
 def schedule_ai_if_needed(room: Room, extra_buffer: float = 0.45):
@@ -286,6 +288,15 @@ async def websocket_endpoint(ws: WebSocket):
             msg = await ws.receive_json()
             mtype = msg.get("type")
 
+            if mtype == "ping":
+                if current_room and player_id and current_room.sockets.get(player_id) is not ws:
+                    current_room.sockets[player_id] = ws
+                    for s in current_room.seats:
+                        if s["id"] == player_id:
+                            s["connected"] = True
+                await ws.send_json({"type": "pong"})
+                continue
+
             if mtype == "create_room":
                 pid = str(msg.get("playerId") or "").strip()[:36]
                 name = str(msg.get("name") or "Player 1").strip()[:14] or "Player 1"
@@ -330,6 +341,12 @@ async def websocket_endpoint(ws: WebSocket):
 
             elif current_room and player_id:
                 room = current_room
+                # Self-heal: guarantee this live socket is always registered for broadcasts
+                if room.sockets.get(player_id) is not ws:
+                    room.sockets[player_id] = ws
+                    for s in room.seats:
+                        if s["id"] == player_id:
+                            s["connected"] = True
                 if mtype == "update_config" and player_id == room.host_id and room.game_state is None:
                     cfg = msg.get("config") or {}
                     if cfg.get("matchFormat") in ("QUICK_GAME", "FIRST_TO_X", "KNOCKOUT"):
@@ -442,11 +459,13 @@ async def websocket_endpoint(ws: WebSocket):
 
     except WebSocketDisconnect:
         if current_room and player_id:
-            current_room.sockets.pop(player_id, None)
-            for s in current_room.seats:
-                if s["id"] == player_id:
-                    s["connected"] = False
-            await broadcast_room(current_room)
+            # Guard against an older background socket closing AFTER a newer reconnect socket replaced it!
+            if current_room.sockets.get(player_id) is ws:
+                current_room.sockets.pop(player_id, None)
+                for s in current_room.seats:
+                    if s["id"] == player_id:
+                        s["connected"] = False
+                await broadcast_room(current_room)
 
 
 def _get_lan_ip() -> str:
