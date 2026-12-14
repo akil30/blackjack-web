@@ -62,6 +62,7 @@ class Room:
             "matchFormat": "QUICK_GAME",
             "targetPoints": 3,
             "noAssist": False,
+            "teamMode": False,
             "aiDifficulty": "MEDIUM",
             "gameSpeed": "SLOW",
         }
@@ -114,6 +115,7 @@ class Room:
                     "id": p["id"],
                     "name": p["name"],
                     "isAi": p["isAi"],
+                    "teamId": p.get("teamId"),
                     "connected": True if p["isAi"] else bool(seat_meta and seat_meta.get("connected", True)),
                     "cardCount": len(p["hand"]),
                     "hand": p["hand"] if (is_viewer or reveal_all or is_spectator) else [],
@@ -157,6 +159,7 @@ class Room:
             "roundNumber": st["roundNumber"],
             "eliminatedThisRoundId": st["eliminatedThisRoundId"],
             "matchWinnerId": st["matchWinnerId"],
+            "matchWinnerTeamId": st.get("matchWinnerTeamId"),
             "lastEvent": st["lastEvent"],
             "lastActorId": st["lastActorId"],
             "lastActionKind": st["lastActionKind"],
@@ -367,6 +370,10 @@ async def websocket_endpoint(ws: WebSocket):
                         room.config["targetPoints"] = max(2, min(10, cfg["targetPoints"]))
                     if isinstance(cfg.get("noAssist"), bool):
                         room.config["noAssist"] = cfg["noAssist"]
+                    if isinstance(cfg.get("teamMode"), bool):
+                        room.config["teamMode"] = cfg["teamMode"]
+                    if room.config["matchFormat"] == "KNOCKOUT":
+                        room.config["teamMode"] = False
                     if cfg.get("aiDifficulty") in ("EASY", "MEDIUM", "HARD"):
                         room.config["aiDifficulty"] = cfg["aiDifficulty"]
                     if cfg.get("gameSpeed") in ("SLOW", "NORMAL", "FAST"):
@@ -386,6 +393,10 @@ async def websocket_endpoint(ws: WebSocket):
                     if bot_idx >= 0:
                         room.seats.pop(bot_idx)
                         await broadcast_room(room)
+
+                elif mtype == "shuffle_teams" and player_id == room.host_id and room.game_state is None:
+                    random.shuffle(room.seats)
+                    await broadcast_room(room)
 
                 elif mtype == "start_game" and player_id == room.host_id:
                     if len(room.seats) < 2:
