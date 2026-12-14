@@ -16,6 +16,7 @@
 
   const state = {
     theme: localStorage.getItem("bj_theme") || "WOODEN",
+    bigCards: localStorage.getItem("bj_big_cards") === "true",
     soundEnabled: true,
     playerName: localStorage.getItem("bj_player_name") || "",
     joinCodeInput: initialRoomFromUrl,
@@ -26,6 +27,7 @@
     sortBySuit: false,
     showRecent: false,
     revealSpectatorCards: false,
+    actionPending: false,
     activePopup: null,
     lastEventIdSeen: 0,
     toast: null,
@@ -37,11 +39,21 @@
   let popupTimer = null;
   let toastTimer = null;
   let recentTimer = null;
+  let pendingTimer = null;
   let lastTapId = null;
   let lastTapTime = 0;
 
+  function sendTurnAction(payload) {
+    if (state.actionPending) return;
+    state.actionPending = true;
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => { state.actionPending = false; }, 1800);
+    send(payload);
+  }
+
   function applyTheme() {
-    document.body.className = state.theme === "MINIMAL" ? "theme-minimal" : "theme-wooden";
+    const themeClass = state.theme === "MINIMAL" ? "theme-minimal" : "theme-wooden";
+    document.body.className = state.bigCards ? `${themeClass} big-cards` : themeClass;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", state.theme === "MINIMAL" ? "#0E1117" : "#3A2213");
   }
@@ -157,6 +169,8 @@
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
+        state.actionPending = false;
+        clearTimeout(pendingTimer);
         state.lastRoomCode = data.roomCode;
         sessionStorage.setItem("bj_last_room", data.roomCode);
 
@@ -278,7 +292,6 @@
   function renderCardHTML(card, opts = {}) {
     const isRed = RED_SUITS.has(card.suit);
     const sym = SUIT_SYMBOLS[card.suit];
-    const isCourt = card.rank === "J" || card.rank === "Q" || card.rank === "K";
     const classes = ["card", isRed ? "red" : "black"];
     if (opts.pile) classes.push("pile-card");
     if (opts.playable) classes.push("playable");
@@ -298,11 +311,10 @@
       if (bTxt) badge = `<span class="card-badge" style="background:${bCol}">${bTxt}</span>`;
     }
 
-    const center = isCourt
-      ? buildCourtSVG(card)
-      : card.rank === "A"
-        ? `<div class="ace-suit">${sym}</div>`
-        : `<div class="big-num">${card.rank}</div><div class="big-suit">${sym}</div>`;
+    // Bold clean typography for ALL cards including K, Q, J for maximum legibility
+    const center = card.rank === "A"
+      ? `<div class="ace-suit">${sym}</div>`
+      : `<div class="big-num">${card.rank}</div><div class="big-suit">${sym}</div>`;
 
     const orderBadge = opts.order ? `<div class="card-order">${opts.order}</div>` : "";
     const style = opts.style ? `style="${opts.style}"` : "";
@@ -354,6 +366,7 @@
         <div class="top-bar">
           <button class="pill-btn" id="btn-theme">🎨 ${state.theme === "MINIMAL" ? "Minimal" : "Wooden Table"}</button>
           <div class="row">
+            <button class="pill-btn" id="btn-big-cards" style="${state.bigCards ? "background:var(--accent);color:#0F172A;" : ""}">A+ ${state.bigCards ? "Big" : "Normal"}</button>
             <button class="circle-btn" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
             <button class="pill-btn" id="btn-rules">❓ Rules</button>
           </div>
@@ -513,13 +526,13 @@
 
     // Constant side-gap dynamic overlap for 7+ cards
     const isLandscape = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
-    const cardW = isLandscape ? 56 : 72;
-    const defaultStep = cardW - 18;
-    const availW = Math.max(cardW, window.innerWidth - 28);
+    const cardW = state.bigCards ? (isLandscape ? 68 : 92) : (isLandscape ? 56 : 72);
+    const defaultStep = cardW - (state.bigCards ? 22 : 18);
+    const availW = Math.max(cardW, window.innerWidth - 24);
     const natW = me.hand.length <= 1 ? cardW : cardW + defaultStep * (me.hand.length - 1);
     let step = defaultStep;
     if (me.hand.length > 1 && natW > availW) {
-      step = Math.max(14, Math.min(defaultStep, (availW - cardW) / (me.hand.length - 1)));
+      step = Math.max(state.bigCards ? 18 : 14, Math.min(defaultStep, (availW - cardW) / (me.hand.length - 1)));
     }
     const marginLeft = Math.round(step - cardW);
 
@@ -617,6 +630,7 @@
           <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
           <div class="corner-right">
             ${gs.canSpectateCards ? `<button class="circle-btn light" id="btn-spectate-eye" style="background:${revealOthers ? "#FACC15" : "var(--accent)"};" title="Show/Hide Cards">${revealOthers ? "👁" : "🙈"}</button>` : ""}
+            <button class="circle-btn light" id="btn-big-cards" style="font-size:13px;font-weight:900;${state.bigCards ? "background:var(--accent);color:#0F172A;" : ""}" title="Toggle Big Cards">A+</button>
             <button class="circle-btn light" id="btn-theme">🎨</button>
             <button class="circle-btn light" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
           </div>
@@ -833,6 +847,13 @@
       render();
     });
 
+    byId("btn-big-cards")?.addEventListener("click", () => {
+      state.bigCards = !state.bigCards;
+      localStorage.setItem("bj_big_cards", String(state.bigCards));
+      applyTheme();
+      render();
+    });
+
     byId("btn-sound")?.addEventListener("click", () => {
       state.soundEnabled = !state.soundEnabled;
       window.soundFX.enabled = state.soundEnabled;
@@ -924,8 +945,8 @@
     const handleDraw = () => {
       const gs = state.room?.gameState;
       if (!gs) return;
-      if (gs.pendingSkipCount > 0) send({ type: "accept_skip" });
-      else send({ type: "draw_card" });
+      if (gs.pendingSkipCount > 0) sendTurnAction({ type: "accept_skip" });
+      else sendTurnAction({ type: "draw_card" });
     };
     byId("btn-draw")?.addEventListener("click", handleDraw);
     byId("pile-draw")?.addEventListener("click", handleDraw);
@@ -942,7 +963,7 @@
 
     byId("btn-play")?.addEventListener("click", () => {
       if (!state.selectedIds.length) return;
-      send({ type: "play_cards", cardIds: state.selectedIds, declareKnocking: state.knockArmed });
+      sendTurnAction({ type: "play_cards", cardIds: state.selectedIds, declareKnocking: state.knockArmed });
     });
 
     byId("btn-knock")?.addEventListener("click", () => {
@@ -974,12 +995,12 @@
     const handCards = Array.from(document.querySelectorAll("#hand-inner .card[data-card-id]"));
     const handCount = handCards.length;
     const isLand = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
-    const cW = isLand ? 56 : 72;
-    const defStep = cW - 18;
-    const avW = Math.max(cW, window.innerWidth - 28);
+    const cW = state.bigCards ? (isLand ? 68 : 92) : (isLand ? 56 : 72);
+    const defStep = cW - (state.bigCards ? 22 : 18);
+    const avW = Math.max(cW, window.innerWidth - 24);
     const nW = handCount <= 1 ? cW : cW + defStep * (handCount - 1);
     const curStepPx = (handCount > 1 && nW > avW)
-      ? Math.max(16, Math.min(defStep, (avW - cW) / (handCount - 1)))
+      ? Math.max(state.bigCards ? 18 : 16, Math.min(defStep, (avW - cW) / (handCount - 1)))
       : defStep;
 
     handCards.forEach((el, idx) => {
@@ -1019,13 +1040,19 @@
         }
       };
 
+      const isCurrentlyMyTurn = () => {
+        const gs = state.room?.gameState;
+        if (!gs || gs.phase !== "PLAYING" || gs.awaitingSuitChoice) return false;
+        return gs.players[gs.currentPlayerIndex]?.id === state.room.viewerId;
+      };
+
       const onWindowMove = (e) => {
         if (activePointerId !== e.pointerId) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
         if (!isReordering && !isFlicking && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
           clearTimeout(longPressTimer);
-          if (dy < -14 && Math.abs(dy) > Math.abs(dx)) {
+          if (isCurrentlyMyTurn() && dy < -14 && Math.abs(dy) > Math.abs(dx)) {
             isFlicking = true;
           }
         }
@@ -1071,10 +1098,10 @@
         }
 
         if (wasFlicking) {
-          if (dy <= -44) {
+          if (dy <= -44 && isCurrentlyMyTurn()) {
             const toPlay = (state.selectedIds.includes(cid) && state.selectedIds.length > 1)
               ? state.selectedIds : [cid];
-            send({ type: "play_cards", cardIds: toPlay, declareKnocking: state.knockArmed });
+            sendTurnAction({ type: "play_cards", cardIds: toPlay, declareKnocking: state.knockArmed });
           } else {
             render();
           }
@@ -1141,7 +1168,7 @@
 
     if (isDouble && state.selectedIds.length === 1 && state.selectedIds[0] === cid) {
       lastTapId = null;
-      send({ type: "play_cards", cardIds: [cid], declareKnocking: state.knockArmed });
+      sendTurnAction({ type: "play_cards", cardIds: [cid], declareKnocking: state.knockArmed });
       return;
     }
 

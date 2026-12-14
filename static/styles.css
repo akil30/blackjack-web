@@ -763,6 +763,23 @@ body.theme-wooden {
   font-weight: 700;
 }
 
+/* Big Cards Accessibility Mode */
+body.big-cards .card {
+  width: 92px;
+  height: 132px;
+  border-radius: 12px;
+}
+body.big-cards .card.pile-card {
+  width: min(64px, 16.5vw);
+  height: min(92px, 24vw);
+}
+body.big-cards .card-corner .rk { font-size: 19px; }
+body.big-cards .card-corner .st { font-size: 16px; }
+body.big-cards .card-center .big-num { font-size: 40px; }
+body.big-cards .card-center .big-suit { font-size: 24px; }
+body.big-cards .card-center .ace-suit { font-size: 48px; }
+body.big-cards .hand-wrap { height: 158px; }
+
 /* Landscape Mobile Adaptation */
 @media (orientation: landscape) and (max-height: 540px) {
   .top-opponents { padding-top: 2px; }
@@ -770,6 +787,10 @@ body.theme-wooden {
   .card.pile-card { width: 46px; height: 66px; }
   .card { width: 56px; height: 80px; }
   .hand-wrap { height: 104px; }
+  body.big-cards .card { width: 68px; height: 96px; }
+  body.big-cards .hand-wrap { height: 118px; }
+  body.big-cards .card-corner .rk { font-size: 15px; }
+  body.big-cards .card-center .big-num { font-size: 28px; }
   .suit-pill { bottom: 10px; font-size: 9px; padding: 1px 7px; }
   .you-tab { margin-top: -10px; padding: 2px 12px; font-size: 10px; }
   .action-bar .btn { padding: 5px 10px; font-size: 11px; }
