@@ -403,6 +403,8 @@ async def websocket_endpoint(ws: WebSocket):
                         continue
 
                     if mtype == "play_cards":
+                        if p_idx != st["currentPlayerIndex"] or st["phase"] != "PLAYING" or st["awaitingSuitChoice"]:
+                            continue
                         card_ids = msg.get("cardIds") or []
                         declare_knock = bool(msg.get("declareKnocking", False))
                         hand_map = {c["id"]: c for c in st["players"][p_idx]["hand"]}
