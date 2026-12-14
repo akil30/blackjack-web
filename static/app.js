@@ -1,6 +1,8 @@
 (() => {
   const SUIT_SYMBOLS = { SPADES: "♠", CLUBS: "♣", HEARTS: "♥", DIAMONDS: "♦" };
   const SUIT_NAMES = { SPADES: "Spades", CLUBS: "Clubs", HEARTS: "Hearts", DIAMONDS: "Diamonds" };
+  const TEAM_LABELS = { 0: "BLUE", 1: "RED", 2: "GREEN" };
+  const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green" };
   const RED_SUITS = new Set(["HEARTS", "DIAMONDS"]);
   const BLACK_SUITS = new Set(["SPADES", "CLUBS"]);
 
@@ -429,15 +431,20 @@
           </div>
 
           <div style="display:flex;flex-direction:column;gap:6px;">
-            ${room.seats.map(s => `
-              <div class="seat-item">
-                <span>${escapeHtml(s.name)} ${s.id === room.viewerId ? "(You)" : ""}</span>
-                <div class="row">
-                  ${s.id === room.hostId ? `<span class="badge host">HOST</span>` : ""}
-                  ${s.isAi ? `<span class="badge bot">AI BOT</span>` : (s.connected ? `<span class="badge safe">READY</span>` : `<span class="badge out">OFFLINE</span>`)}
+            ${room.seats.map((s, idx) => {
+              const showTeam = cfg.teamMode && cfg.matchFormat !== "KNOCKOUT" && (room.seats.length === 4 || room.seats.length === 6);
+              const tId = showTeam ? (idx % (room.seats.length === 6 ? 3 : 2)) : null;
+              return `
+                <div class="seat-item">
+                  <span>${escapeHtml(s.name)} ${s.id === room.viewerId ? "(You)" : ""}</span>
+                  <div class="row">
+                    ${tId !== null ? `<span class="badge team-${tId}">${TEAM_LABELS[tId]}</span>` : ""}
+                    ${s.id === room.hostId ? `<span class="badge host">HOST</span>` : ""}
+                    ${s.isAi ? `<span class="badge bot">AI BOT</span>` : (s.connected ? `<span class="badge safe">READY</span>` : `<span class="badge out">OFFLINE</span>`)}
+                  </div>
                 </div>
-              </div>
-            `).join("")}
+              `;
+            }).join("")}
           </div>
 
           ${isHost ? `
@@ -451,6 +458,21 @@
                 `<div class="chip ${cfg.matchFormat === k ? "selected" : ""}" data-cfg-format="${k}">${l}</div>`
               ).join("")}
             </div>
+
+            ${cfg.matchFormat !== "KNOCKOUT" ? `
+              <div class="row between" style="cursor:pointer;" id="btn-team-mode">
+                <div>
+                  <div class="section-label">Team Mode (2v2 / 2v2v2)</div>
+                  <div style="font-size:11px;color:var(--muted);">
+                    ${room.seats.length === 4 ? "4 players → 2v2 (Blue vs Red)" : room.seats.length === 6 ? "6 players → 2v2v2 (Blue vs Red vs Green)" : "Add 4 or 6 players to activate teams"}
+                  </div>
+                </div>
+                <div class="chip ${cfg.teamMode ? "selected" : ""}" style="flex:0 0 64px;">${cfg.teamMode ? "ON" : "OFF"}</div>
+              </div>
+              ${cfg.teamMode && (room.seats.length === 4 || room.seats.length === 6) ? `
+                <button class="pill-btn" id="btn-shuffle-teams" style="align-self:flex-start;">🔀 Shuffle Teams</button>
+              ` : ""}
+            ` : ""}
 
             ${cfg.matchFormat === "FIRST_TO_X" ? `
               <div class="row between">
@@ -550,8 +572,10 @@
       const isTurn = curPlayer.id === p.id && gs.phase === "PLAYING";
       const countText = p.isEliminated ? "OUT" : (p.isSafeThisRound ? "SAFE" : `${p.cardCount}`);
       const pts = gs.config.matchFormat === "FIRST_TO_X" ? `<span>${p.points}p</span>` : "";
+      const tDot = (p.teamId !== null && p.teamId !== undefined) ? `<span class="team-dot team-${p.teamId}"></span>` : "";
       return `
         <div class="opp-tag ${isTurn ? "turn" : ""}">
+          ${tDot}
           <span>${escapeHtml(p.name)}</span>
           <span class="opp-count">${countText}</span>
           ${pts}
@@ -657,6 +681,7 @@
               </div>
             </div>
             <div class="you-tab ${isMyTurn ? "turn" : ""}">
+              ${(me.teamId !== null && me.teamId !== undefined) ? `<span class="team-dot team-${me.teamId}"></span>` : ""}
               <span>${escapeHtml(me.name.toUpperCase())}</span>
               <span>${me.cardCount}</span>
             </div>
@@ -751,8 +776,11 @@
     const isHost = room.hostId === room.viewerId;
     const isMatchOver = gs.phase === "MATCH_OVER";
     const winner = gs.players.find(p => p.id === gs.matchWinnerId);
+    const winTeam = gs.matchWinnerTeamId;
     const ko = gs.players.find(p => p.id === gs.eliminatedThisRoundId);
-    const title = (isMatchOver && winner) ? `${winner.name.toUpperCase()} WINS!`
+    const title = (isMatchOver && winTeam !== null && winTeam !== undefined)
+      ? `${(TEAM_FULL[winTeam] || "TEAM").toUpperCase()} WINS!`
+      : (isMatchOver && winner) ? `${winner.name.toUpperCase()} WINS!`
       : ko ? `${ko.name.toUpperCase()} KNOCKED OUT!` : `ROUND ${gs.roundNumber} COMPLETE`;
 
     const last5 = gs.lastFiveCards || [];
@@ -928,6 +956,12 @@
     );
     byId("btn-no-assist")?.addEventListener("click", () =>
       send({ type: "update_config", config: { noAssist: !state.room.config.noAssist } })
+    );
+    byId("btn-team-mode")?.addEventListener("click", () =>
+      send({ type: "update_config", config: { teamMode: !state.room.config.teamMode } })
+    );
+    byId("btn-shuffle-teams")?.addEventListener("click", () =>
+      send({ type: "shuffle_teams" })
     );
 
     // Table events

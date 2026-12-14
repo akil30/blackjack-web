@@ -247,6 +247,20 @@ body.theme-wooden {
 .badge.knock { background: #FACC15; color: #0F172A; }
 .badge.safe { background: #16A34A; color: #FFF; }
 .badge.out { background: #DC2626; color: #FFF; }
+.badge.team-0 { background: #38BDF8; color: #0F172A; }
+.badge.team-1 { background: #FB7185; color: #0F172A; }
+.badge.team-2 { background: #4ADE80; color: #0F172A; }
+.team-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  border: 1.5px solid rgba(255,255,255,0.85);
+}
+.team-dot.team-0 { background: #38BDF8; }
+.team-dot.team-1 { background: #FB7185; }
+.team-dot.team-2 { background: #4ADE80; }
 
 /* Game Table Layout */
 .table-root {
