@@ -143,6 +143,9 @@ def _should_tactical_draw(state: dict, player: dict, best_play: List[dict], rng:
     nxt_p = _find_next_active_player(state)
     if not nxt_p:
         return False
+    # Never suit-lock trap our own teammate!
+    if player.get("teamId") is not None and nxt_p.get("teamId") == player.get("teamId"):
+        return False
     active_suit = state["activeSuit"]
     next_missed = active_suit in _fresh_suits(state, state["missedSuitsByPlayer"].get(nxt_p["id"]))
     next_low = nxt_p["hasKnocked"] or len(nxt_p["hand"]) <= 2
@@ -203,7 +206,11 @@ def _score_candidates(
     rng: random.Random,
 ) -> List[dict]:
     nxt_p = _find_next_active_player(state)
-    next_threat = nxt_p is not None and (nxt_p["hasKnocked"] or len(nxt_p["hand"]) <= 2)
+    next_is_teammate = (
+        nxt_p is not None and player.get("teamId") is not None and nxt_p.get("teamId") == player.get("teamId")
+    )
+    next_threat = nxt_p is not None and not next_is_teammate and (nxt_p["hasKnocked"] or len(nxt_p["hand"]) <= 2)
+    teammate_close = nxt_p is not None and next_is_teammate and (nxt_p["hasKnocked"] or len(nxt_p["hand"]) <= 2)
     fresh_missed = _fresh_suits(state, state["missedSuitsByPlayer"].get(nxt_p["id"])) if nxt_p else set()
     fading_missed = _fading_suits(state, state["missedSuitsByPlayer"].get(nxt_p["id"])) if nxt_p else set()
     fresh_fav = _fresh_suits(state, state["favoredSuitsByPlayer"].get(nxt_p["id"])) if nxt_p else set()
@@ -251,12 +258,19 @@ def _score_candidates(
                 score -= 44
 
         if use_mem:
-            if end_suit in fresh_missed:
-                score += 145 if (hard_mode and next_threat) else (40 if hard_mode else 25)
-            elif end_suit in fading_missed:
-                score += 35 if (hard_mode and next_threat) else 12
-            if end_suit in fresh_fav:
-                score -= 60 if (hard_mode and next_threat) else 18
+            if next_is_teammate:
+                # Help our teammate: feed their favored suit & avoid suits they drew on!
+                if end_suit in fresh_fav:
+                    score += 80 if teammate_close else 35
+                if end_suit in fresh_missed:
+                    score -= 65 if teammate_close else 25
+            else:
+                if end_suit in fresh_missed:
+                    score += 145 if (hard_mode and next_threat) else (40 if hard_mode else 25)
+                elif end_suit in fading_missed:
+                    score += 35 if (hard_mode and next_threat) else 12
+                if end_suit in fresh_fav:
+                    score -= 60 if (hard_mode and next_threat) else 18
 
         score += sum(1 for c in rem if c["suit"] == end_suit) * (12 if hard_mode else 6)
         score += rng.randint(-12, 12) if hard_mode else rng.randint(-34, 34)

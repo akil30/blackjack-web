@@ -155,24 +155,41 @@ def _next_surviving_starter(players: List[dict], prev_starter_index: int) -> int
     return 0
 
 
+TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green"}
+
+
+def _team_count_for(player_count: int, config: dict) -> int:
+    if not config.get("teamMode", False):
+        return 0
+    if config.get("matchFormat") == "KNOCKOUT":
+        return 0
+    if player_count == 4:
+        return 2
+    if player_count == 6:
+        return 3
+    return 0
+
+
 def start_new_match(
     players_meta: List[dict],
     config: dict,
     rng: Optional[random.Random] = None,
 ) -> dict:
     rng = rng or random.Random()
+    t_count = _team_count_for(len(players_meta), config)
     players = [
         {
             "id": p["id"],
             "name": p["name"],
             "isAi": bool(p.get("isAi", False)),
+            "teamId": (idx % t_count) if t_count > 0 else None,
             "hand": [],
             "points": 0,
             "isEliminated": False,
             "isSafeThisRound": False,
             "hasKnocked": False,
         }
-        for p in players_meta
+        for idx, p in enumerate(players_meta)
     ]
     starter = rng.randrange(len(players))
     return _deal_round(config, players, round_number=1, starter_index=starter, rng=rng)
@@ -232,6 +249,7 @@ def _deal_round(
         "roundWinnerIds": [],
         "eliminatedThisRoundId": None,
         "matchWinnerId": None,
+        "matchWinnerTeamId": None,
         "lastEvent": {
             "id": 1,
             "title": f"{starter_player['name'].upper()} GOES FIRST!",
@@ -790,6 +808,25 @@ def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
     fmt = state["config"]["matchFormat"]
 
     if fmt == "QUICK_GAME":
+        win_team = winner.get("teamId")
+        if win_team is not None:
+            mates = [p for p in state["players"] if p.get("teamId") == win_team]
+            for m in mates:
+                m["points"] += 1
+            tname = TEAM_NAMES.get(win_team, f"Team {win_team + 1}")
+            mate_names = " & ".join(m["name"] for m in mates)
+            state["phase"] = "MATCH_OVER"
+            state["roundWinnerIds"].append(winner["id"])
+            state["matchWinnerId"] = winner["id"]
+            state["matchWinnerTeamId"] = win_team
+            state["lastEvent"] = {
+                "id": ev_id,
+                "title": f"{tname.upper()} WINS!",
+                "subtitle": f"{winner['name']} went out first ({mate_names})",
+                "type": "WIN",
+            }
+            return state
+
         winner["points"] += 1
         state["phase"] = "MATCH_OVER"
         state["roundWinnerIds"].append(winner["id"])
@@ -803,8 +840,29 @@ def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
         return state
 
     if fmt == "FIRST_TO_X":
-        winner["points"] += 1
         target = state["config"].get("targetPoints", 3)
+        win_team = winner.get("teamId")
+        if win_team is not None:
+            mates = [p for p in state["players"] if p.get("teamId") == win_team]
+            for m in mates:
+                m["points"] += 1
+            team_pts = winner["points"]
+            won_match = team_pts >= target
+            tname = TEAM_NAMES.get(win_team, f"Team {win_team + 1}")
+            mate_names = " & ".join(m["name"] for m in mates)
+            state["phase"] = "MATCH_OVER" if won_match else "ROUND_OVER"
+            state["roundWinnerIds"].append(winner["id"])
+            state["matchWinnerId"] = winner["id"] if won_match else None
+            state["matchWinnerTeamId"] = win_team if won_match else None
+            state["lastEvent"] = {
+                "id": ev_id,
+                "title": f"{tname.upper()} WINS THE MATCH!" if won_match else f"{tname.upper()} WINS ROUND {state['roundNumber']}!",
+                "subtitle": f"{mate_names} • {team_pts} / {target} pts",
+                "type": "WIN",
+            }
+            return state
+
+        winner["points"] += 1
         won_match = winner["points"] >= target
         state["phase"] = "MATCH_OVER" if won_match else "ROUND_OVER"
         state["roundWinnerIds"].append(winner["id"])
