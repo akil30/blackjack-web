@@ -6,8 +6,9 @@ import os
 import random
 import socket
 import string
+import time
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -31,12 +32,14 @@ from engine.blackjack_engine import (
     sort_hand_by_suit,
     start_new_match,
     start_next_round,
+    timeout_turn,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 BOT_NAMES = ["Rosa", "Grace", "Jude", "Casey", "Morgan"]
+ALLOWED_REACTIONS = {"😱", "🔥", "😂", "💀", "👏", "👀"}
 
 app = FastAPI(title="Blackjack Multiplayer")
 
@@ -63,6 +66,7 @@ class Room:
             "targetPoints": 3,
             "noAssist": False,
             "teamMode": False,
+            "turnTimerSeconds": 0,  # 0 = OFF, else 5..120 seconds
             "aiDifficulty": "MEDIUM",
             "gameSpeed": "SLOW",
         }
@@ -74,6 +78,23 @@ class Room:
         self.thinking_bot_id: Optional[str] = None
         self.thinking_cue: Optional[str] = None
         self.ai_task: Optional[asyncio.Task] = None
+        self.timer_task: Optional[asyncio.Task] = None
+        self.turn_deadline_ms: Optional[int] = None
+        self.turn_started_ms: float = time.time() * 1000.0
+        self.reacted_this_round: Set[str] = set()
+        self.leaderboard: Dict[str, int] = {}
+        self.match_awards: List[dict] = []
+        self.match_recorded: bool = False
+        self._reset_match_metrics()
+
+    def _reset_match_metrics(self):
+        self.biggest_stack: Dict[str, int] = {}
+        self.red_jack_cancels: Dict[str, int] = {}
+        self.mistakes: Dict[str, int] = {}
+        self.peak_hand: Dict[str, int] = {}
+        self.turn_times: Dict[str, List[float]] = {}
+        self.match_awards = []
+        self.match_recorded = False
 
     def cancel_ai(self):
         if self.ai_task and not self.ai_task.done():
@@ -82,7 +103,75 @@ class Room:
         self.thinking_bot_id = None
         self.thinking_cue = None
 
+    def cancel_timer(self):
+        if self.timer_task and not self.timer_task.done():
+            self.timer_task.cancel()
+        self.timer_task = None
+        self.turn_deadline_ms = None
+
+    def record_turn_metrics(self, prev_state: Optional[dict], new_state: dict):
+        if not new_state:
+            return
+        # Track peak hand size for Comeback Kid award
+        for p in new_state["players"]:
+            name = p["name"]
+            self.peak_hand[name] = max(self.peak_hand.get(name, 0), len(p["hand"]))
+
+        ev = new_state.get("lastEvent")
+        actor_id = new_state.get("lastActorId")
+        actor = next((p for p in new_state["players"] if p["id"] == actor_id), None)
+        if actor and prev_state and new_state.get("eventCounter", 0) > prev_state.get("eventCounter", 0):
+            aname = actor["name"]
+            elapsed = max(0.3, (time.time() * 1000.0 - self.turn_started_ms) / 1000.0)
+            if not actor["isAi"] and elapsed < 120.0:
+                self.turn_times.setdefault(aname, []).append(elapsed)
+            etype = ev.get("type") if ev else ""
+            if etype == "PICK_UP_STACK" and new_state.get("pendingDrawCount", 0) > 0:
+                self.biggest_stack[aname] = max(self.biggest_stack.get(aname, 0), new_state["pendingDrawCount"])
+            elif etype == "CANCELLED":
+                self.red_jack_cancels[aname] = self.red_jack_cancels.get(aname, 0) + 1
+            elif etype in ("KNOCKING_PENALTY", "WRONG_CARD_PENALTY"):
+                self.mistakes[aname] = self.mistakes.get(aname, 0) + 1
+
+        if new_state["phase"] == "MATCH_OVER" and not self.match_recorded:
+            self.match_recorded = True
+            win_team = new_state.get("matchWinnerTeamId")
+            if win_team is not None:
+                for p in new_state["players"]:
+                    if p.get("teamId") == win_team:
+                        self.leaderboard[p["name"]] = self.leaderboard.get(p["name"], 0) + 1
+            else:
+                winner = next((p for p in new_state["players"] if p["id"] == new_state.get("matchWinnerId")), None)
+                if winner:
+                    self.leaderboard[winner["name"]] = self.leaderboard.get(winner["name"], 0) + 1
+
+            awards: List[dict] = []
+            if self.biggest_stack:
+                top_s = max(self.biggest_stack.items(), key=lambda x: x[1])
+                if top_s[1] >= 4:
+                    awards.append({"icon": "💣", "title": "Stack Menace", "player": top_s[0], "detail": f"+{top_s[1]} stack"})
+            if self.red_jack_cancels:
+                top_c = max(self.red_jack_cancels.items(), key=lambda x: x[1])
+                awards.append({"icon": "🛡", "title": "Stack Slayer", "player": top_c[0], "detail": f"{top_c[1]} cancel(s)"})
+            winner = next((p for p in new_state["players"] if p["id"] == new_state.get("matchWinnerId")), None)
+            if winner and self.peak_hand.get(winner["name"], 0) >= 9:
+                awards.append({"icon": "👑", "title": "Comeback Kid", "player": winner["name"], "detail": f"Won after {self.peak_hand[winner['name']]} cards"})
+            if self.turn_times:
+                avgs = [(n, sum(ts) / len(ts)) for n, ts in self.turn_times.items() if len(ts) >= 2]
+                if avgs:
+                    fastest = min(avgs, key=lambda x: x[1])
+                    awards.append({"icon": "⚡", "title": "Speed Demon", "player": fastest[0], "detail": f"{fastest[1]:.1f}s avg"})
+            if self.mistakes:
+                top_m = max(self.mistakes.items(), key=lambda x: x[1])
+                awards.append({"icon": "😅", "title": "Caught Out", "player": top_m[0], "detail": f"{top_m[1]} mistake(s)"})
+            self.match_awards = awards[:3]
+
     def to_lobby_payload(self, viewer_id: str) -> dict:
+        lb = sorted(
+            [{"name": n, "wins": w} for n, w in self.leaderboard.items()],
+            key=lambda x: x["wins"],
+            reverse=True,
+        )
         return {
             "type": "room_state",
             "roomCode": self.code,
@@ -93,6 +182,11 @@ class Room:
             "inGame": self.game_state is not None,
             "thinkingBotId": self.thinking_bot_id,
             "thinkingCue": self.thinking_cue,
+            "turnDeadlineMs": self.turn_deadline_ms,
+            "serverNowMs": int(time.time() * 1000),
+            "hasReactedThisRound": viewer_id in self.reacted_this_round,
+            "leaderboard": lb,
+            "matchAwards": self.match_awards,
             "gameState": self.project_game_state(viewer_id) if self.game_state else None,
         }
 
@@ -199,15 +293,42 @@ async def broadcast_room(room: Room):
                     s["connected"] = False
 
 
-def schedule_ai_if_needed(room: Room, extra_buffer: float = 0.45):
+def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
     room.cancel_ai()
+    room.cancel_timer()
+    room.turn_started_ms = time.time() * 1000.0
     st = room.game_state
     if not st or st["phase"] != "PLAYING":
         return
     cur = st["players"][st["currentPlayerIndex"]]
-    if not cur["isAi"]:
+    if cur["isAi"]:
+        room.ai_task = asyncio.create_task(_run_ai_turn(room, extra_buffer))
+    else:
+        timer_sec = int(st["config"].get("turnTimerSeconds", 0) or 0)
+        if timer_sec >= 5:
+            room.turn_deadline_ms = int(time.time() * 1000) + timer_sec * 1000
+            room.timer_task = asyncio.create_task(_run_turn_timer(room, st["turnNumber"], st["eventCounter"], timer_sec))
+
+
+async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, seconds: int):
+    try:
+        await asyncio.sleep(seconds)
+        st = room.game_state
+        if not st or st["phase"] != "PLAYING":
+            return
+        if st["turnNumber"] != expected_turn or st["eventCounter"] != expected_event:
+            return
+        prev = st
+        room.game_state = timeout_turn(st)
+        room.record_turn_metrics(prev, room.game_state)
+        schedule_turn_handlers(room, extra_buffer=0.55)
+        await broadcast_room(room)
+    except asyncio.CancelledError:
         return
-    room.ai_task = asyncio.create_task(_run_ai_turn(room, extra_buffer))
+
+
+def schedule_ai_if_needed(room: Room, extra_buffer: float = 0.45):
+    schedule_turn_handlers(room, extra_buffer)
 
 
 async def _run_ai_turn(room: Room, extra_buffer: float):
@@ -274,10 +395,11 @@ async def _run_ai_turn(room: Room, extra_buffer: float):
         else:
             room.game_state = draw_card(st)
 
-        await broadcast_room(room)
+        room.record_turn_metrics(st, room.game_state)
         ev = room.game_state.get("lastEvent") if room.game_state else None
         is_power = bool(ev and ev.get("type") != "INFO")
-        schedule_ai_if_needed(room, extra_buffer=0.65 if is_power else 0.15)
+        schedule_turn_handlers(room, extra_buffer=0.65 if is_power else 0.15)
+        await broadcast_room(room)
     except asyncio.CancelledError:
         return
 
@@ -372,6 +494,9 @@ async def websocket_endpoint(ws: WebSocket):
                         room.config["noAssist"] = cfg["noAssist"]
                     if isinstance(cfg.get("teamMode"), bool):
                         room.config["teamMode"] = cfg["teamMode"]
+                    if isinstance(cfg.get("turnTimerSeconds"), int):
+                        tval = cfg["turnTimerSeconds"]
+                        room.config["turnTimerSeconds"] = 0 if tval <= 0 else max(5, min(120, tval))
                     if room.config["matchFormat"] == "KNOCKOUT":
                         room.config["teamMode"] = False
                     if cfg.get("aiDifficulty") in ("EASY", "MEDIUM", "HARD"):
@@ -403,21 +528,41 @@ async def websocket_endpoint(ws: WebSocket):
                         await ws.send_json({"type": "error", "message": "Need at least 2 players (or add an AI Bot)!"})
                         continue
                     room.cancel_ai()
+                    room.cancel_timer()
+                    room._reset_match_metrics()
+                    room.reacted_this_round.clear()
                     room.game_state = start_new_match(room.seats, room.config)
+                    room.record_turn_metrics(None, room.game_state)
+                    schedule_turn_handlers(room, extra_buffer=0.9)
                     await broadcast_room(room)
-                    schedule_ai_if_needed(room, extra_buffer=0.9)
 
                 elif mtype == "next_round" and player_id == room.host_id and room.game_state:
                     if room.game_state["phase"] == "ROUND_OVER":
                         room.cancel_ai()
+                        room.cancel_timer()
+                        room.reacted_this_round.clear()
                         room.game_state = start_next_round(room.game_state)
+                        room.record_turn_metrics(None, room.game_state)
+                        schedule_turn_handlers(room, extra_buffer=0.9)
                         await broadcast_room(room)
-                        schedule_ai_if_needed(room, extra_buffer=0.9)
 
                 elif mtype == "return_to_lobby" and player_id == room.host_id:
                     room.cancel_ai()
+                    room.cancel_timer()
+                    room.reacted_this_round.clear()
                     room.game_state = None
                     await broadcast_room(room)
+
+                elif mtype == "send_reaction" and room.game_state is not None:
+                    emoji = str(msg.get("emoji") or "")
+                    if emoji in ALLOWED_REACTIONS and player_id not in room.reacted_this_round:
+                        room.reacted_this_round.add(player_id)
+                        for pid_k, sock_k in list(room.sockets.items()):
+                            try:
+                                await sock_k.send_json({"type": "reaction", "playerId": player_id, "emoji": emoji})
+                            except Exception:
+                                pass
+                        await ws.send_json(room.to_lobby_payload(player_id))
 
                 elif room.game_state is not None:
                     st = room.game_state
@@ -436,32 +581,37 @@ async def websocket_endpoint(ws: WebSocket):
                             continue
                         if can_play_cards(st, p_idx, cards):
                             room.game_state = play_cards(st, cards, declare_knock)
-                            await broadcast_room(room)
+                            room.record_turn_metrics(st, room.game_state)
                             ev = room.game_state.get("lastEvent")
                             is_power = bool(ev and ev.get("type") != "INFO")
-                            schedule_ai_if_needed(room, extra_buffer=0.65 if is_power else 0.45)
+                            schedule_turn_handlers(room, extra_buffer=0.65 if is_power else 0.45)
+                            await broadcast_room(room)
                         elif st["config"].get("noAssist", False) or is_wrong_finishing_ace_order(st, p_idx, cards):
                             room.game_state = apply_wrong_card_penalty(st, cards)
+                            room.record_turn_metrics(st, room.game_state)
+                            schedule_turn_handlers(room, extra_buffer=0.65)
                             await broadcast_room(room)
-                            schedule_ai_if_needed(room, extra_buffer=0.65)
 
                     elif mtype == "choose_suit":
                         if p_idx == st["currentPlayerIndex"] and st["awaitingSuitChoice"]:
                             room.game_state = choose_ace_suit(st, str(msg.get("suit") or ""))
+                            room.record_turn_metrics(st, room.game_state)
+                            schedule_turn_handlers(room, extra_buffer=0.55)
                             await broadcast_room(room)
-                            schedule_ai_if_needed(room, extra_buffer=0.55)
 
                     elif mtype == "draw_card":
                         if p_idx == st["currentPlayerIndex"]:
                             room.game_state = draw_card(st)
+                            room.record_turn_metrics(st, room.game_state)
+                            schedule_turn_handlers(room, extra_buffer=0.45)
                             await broadcast_room(room)
-                            schedule_ai_if_needed(room, extra_buffer=0.45)
 
                     elif mtype == "accept_skip":
                         if p_idx == st["currentPlayerIndex"] and st["pendingSkipCount"] > 0:
                             room.game_state = accept_skip(st)
+                            room.record_turn_metrics(st, room.game_state)
+                            schedule_turn_handlers(room, extra_buffer=0.45)
                             await broadcast_room(room)
-                            schedule_ai_if_needed(room, extra_buffer=0.45)
 
                     elif mtype == "call_knocking":
                         room.game_state = call_knocking(st, p_idx)
