@@ -120,6 +120,20 @@ class Room:
         ev = new_state.get("lastEvent")
         actor_id = new_state.get("lastActorId")
         actor = next((p for p in new_state["players"] if p["id"] == actor_id), None)
+        # Unlock the next player's reaction once play rotates back to their turn
+        if (
+            prev_state
+            and new_state.get("phase") == "PLAYING"
+            and new_state.get("turnNumber", 0) > prev_state.get("turnNumber", 0)
+        ):
+            cur_p = new_state["players"][new_state["currentPlayerIndex"]]
+            self.reacted_this_round.discard(cur_p["id"])
+            # Also refresh spectators (out/safe in Knockout) once per table rotation
+            if new_state["turnNumber"] % max(1, len(new_state["players"])) == 0:
+                for sp in new_state["players"]:
+                    if sp.get("isEliminated") or sp.get("isSafeThisRound"):
+                        self.reacted_this_round.discard(sp["id"])
+
         if actor and prev_state and new_state.get("eventCounter", 0) > prev_state.get("eventCounter", 0):
             aname = actor["name"]
             elapsed = max(0.3, (time.time() * 1000.0 - self.turn_started_ms) / 1000.0)
