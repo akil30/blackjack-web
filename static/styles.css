@@ -633,9 +633,14 @@ body.theme-wooden {
   justify-content: center;
   pointer-events: none;
 }
-.card-center .big-num { font-size: 30px; font-weight: 900; line-height: 1; }
-.card-center .big-suit { font-size: 18px; line-height: 1; }
-.card-center .ace-suit { font-size: 38px; line-height: 1; }
+.card-center .big-num { font-size: 22px; font-weight: 900; line-height: 1; }
+.card-center .big-suit { font-size: 14px; line-height: 1; }
+.card-center .ace-suit { font-size: 32px; line-height: 1; }
+.card.pile-card .card-corner .rk { font-size: 11px; }
+.card.pile-card .card-corner .st { font-size: 10px; }
+.card.pile-card .card-center .big-num { font-size: 18px; }
+.card.pile-card .card-center .big-suit { font-size: 12px; }
+.card.pile-card .card-center .ace-suit { font-size: 26px; }
 .card-court-svg { width: 76%; height: 74%; }
 
 .card-badge {
@@ -838,11 +843,15 @@ body.big-cards .card.pile-card {
   width: min(64px, 16.5vw);
   height: min(92px, 24vw);
 }
-body.big-cards .card-corner .rk { font-size: 19px; }
-body.big-cards .card-corner .st { font-size: 16px; }
-body.big-cards .card-center .big-num { font-size: 40px; }
-body.big-cards .card-center .big-suit { font-size: 24px; }
-body.big-cards .card-center .ace-suit { font-size: 48px; }
+body.big-cards .card-corner .rk { font-size: 18px; }
+body.big-cards .card-corner .st { font-size: 15px; }
+body.big-cards .card-center .big-num { font-size: 30px; }
+body.big-cards .card-center .big-suit { font-size: 18px; }
+body.big-cards .card-center .ace-suit { font-size: 42px; }
+body.big-cards .card.pile-card .card-corner .rk { font-size: 13px; }
+body.big-cards .card.pile-card .card-corner .st { font-size: 11px; }
+body.big-cards .card.pile-card .card-center .big-num { font-size: 20px; }
+body.big-cards .card.pile-card .card-center .big-suit { font-size: 13px; }
 body.big-cards .hand-wrap { height: 158px; }
 
 /* Landscape Mobile Adaptation */
@@ -854,13 +863,14 @@ body.big-cards .hand-wrap { height: 158px; }
   .hand-wrap { height: 104px; }
   body.big-cards .card { width: 68px; height: 96px; }
   body.big-cards .hand-wrap { height: 118px; }
-  body.big-cards .card-corner .rk { font-size: 15px; }
-  body.big-cards .card-center .big-num { font-size: 28px; }
+  body.big-cards .card-corner .rk { font-size: 14px; }
+  body.big-cards .card-center .big-num { font-size: 22px; }
   .suit-pill { bottom: 10px; font-size: 9px; padding: 1px 7px; }
   .you-tab { margin-top: -10px; padding: 2px 12px; font-size: 10px; }
   .action-bar .btn { padding: 5px 10px; font-size: 11px; }
-  .card-center .big-num { font-size: 22px; }
-  .card-center .ace-suit { font-size: 26px; }
+  .card-center .big-num { font-size: 17px; }
+  .card-center .big-suit { font-size: 11px; }
+  .card-center .ace-suit { font-size: 24px; }
 }
 
 /* Turn Timer Pill */

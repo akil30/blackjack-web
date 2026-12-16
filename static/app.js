@@ -197,6 +197,14 @@
     return Math.max(0, Math.ceil((room.turnDeadlineMs - nowSynced) / 1000));
   }
 
+  function formatTimerLabel(secs) {
+    const gs = state.room?.gameState;
+    if (!gs || gs.phase !== "PLAYING") return `⏱ ${secs}s`;
+    const cur = gs.players[gs.currentPlayerIndex];
+    if (!cur || cur.id === state.room.viewerId) return `⏱ ${secs}s`;
+    return `⏱ ${cur.name} · ${secs}s`;
+  }
+
   function updateTimerBadge() {
     const el = document.getElementById("turn-timer");
     if (!el) return;
@@ -206,7 +214,7 @@
       return;
     }
     el.style.display = "inline-flex";
-    el.textContent = `⏱ ${secs}s`;
+    el.textContent = formatTimerLabel(secs);
     el.className = secs <= 3 ? "timer-pill urgent" : secs <= 5 ? "timer-pill warn" : "timer-pill";
 
     const gs = state.room?.gameState;
@@ -918,7 +926,6 @@
           <div class="corner-left">
             <button class="circle-btn light" id="btn-back-lobby">←</button>
             <span class="pill-btn" style="padding:5px 10px;font-size:11px;">${fmtTag}</span>
-            <span id="turn-timer" class="timer-pill ${secsLeft !== null && secsLeft <= 3 ? "urgent" : secsLeft !== null && secsLeft <= 5 ? "warn" : ""}" style="display:${secsLeft !== null ? "inline-flex" : "none"};">⏱ ${secsLeft !== null ? `${secsLeft}s` : ""}</span>
           </div>
           <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
           <div class="corner-right">
@@ -955,6 +962,7 @@
               <span>${escapeHtml(me.name.toUpperCase())}</span>
               <span>${me.cardCount}</span>
             </div>
+            <span id="turn-timer" class="timer-pill ${secsLeft !== null && secsLeft <= 3 ? "urgent" : secsLeft !== null && secsLeft <= 5 ? "warn" : ""}" style="margin-top:6px;display:${secsLeft !== null ? "inline-flex" : "none"};">${secsLeft !== null ? escapeHtml(formatTimerLabel(secsLeft)) : ""}</span>
           </div>
 
           <div class="side-slot right">${rightOpp ? renderSideOpp(rightOpp, false) : ""}</div>
@@ -1077,7 +1085,7 @@
             <div style="width:100%;display:flex;flex-direction:column;gap:6px;">
               ${awards.map(a => `
                 <div class="award-chip">
-                  <span><strong>${escapeHtml(a.title)}</strong> · ${escapeHtml(a.playerName)}</span>
+                  <span>${escapeHtml(a.icon || "🏆")} <strong>${escapeHtml(a.title)}</strong> · ${escapeHtml(a.player || a.playerName || "")}</span>
                   <span style="color:var(--accent);font-weight:800;">${escapeHtml(a.detail)}</span>
                 </div>
               `).join("")}
