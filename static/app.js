@@ -5,6 +5,14 @@
   const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green" };
   const RED_SUITS = new Set(["HEARTS", "DIAMONDS"]);
   const BLACK_SUITS = new Set(["SPADES", "CLUBS"]);
+  const REACTION_EMOJIS = ["😱", "🔥", "😂", "💀", "👏", "👀"];
+  const THEMES = [
+    { id: "WOODEN", cls: "theme-wooden", label: "Wooden", meta: "#3A2213" },
+    { id: "MINIMAL", cls: "theme-minimal", label: "Minimal", meta: "#0E1117" },
+    { id: "RED", cls: "theme-red", label: "Ruby Red", meta: "#2B070E" },
+    { id: "PINK", cls: "theme-pink", label: "Rose Pink", meta: "#360E24" },
+    { id: "BLACK_VELVET", cls: "theme-black-velvet", label: "Black Velvet", meta: "#050507" },
+  ];
 
   // Persistent identity for seamless iPhone/Android auto-reconnect
   let playerId = localStorage.getItem("bj_player_id");
@@ -19,10 +27,12 @@
   const state = {
     theme: localStorage.getItem("bj_theme") || "WOODEN",
     bigCards: localStorage.getItem("bj_big_cards") === "true",
+    fxEnabled: localStorage.getItem("bj_fx_enabled") !== "false",
     soundEnabled: true,
     playerName: localStorage.getItem("bj_player_name") || "",
     joinCodeInput: initialRoomFromUrl,
     showRules: false,
+    showReactionTray: false,
     room: null, // latest server room_state payload
     selectedIds: [],
     knockArmed: false,
@@ -36,6 +46,7 @@
     ws: null,
     reconnectTimer: null,
     lastRoomCode: sessionStorage.getItem("bj_last_room") || "",
+    clockOffsetMs: 0,
   };
 
   let popupTimer = null;
@@ -44,6 +55,9 @@
   let pendingTimer = null;
   let lastTapId = null;
   let lastTapTime = 0;
+  let wasMyTurn = false;
+  let lastTickedSec = null;
+  let pendingFx = null;
 
   function sendTurnAction(payload) {
     if (state.actionPending) return;
@@ -53,13 +67,158 @@
     send(payload);
   }
 
+  function getThemeMeta() {
+    return THEMES.find(t => t.id === state.theme) || THEMES[0];
+  }
+
   function applyTheme() {
-    const themeClass = state.theme === "MINIMAL" ? "theme-minimal" : "theme-wooden";
-    document.body.className = state.bigCards ? `${themeClass} big-cards` : themeClass;
+    const t = getThemeMeta();
+    document.body.className = state.bigCards ? `${t.cls} big-cards` : t.cls;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", state.theme === "MINIMAL" ? "#0E1117" : "#3A2213");
+    if (meta) meta.setAttribute("content", t.meta);
   }
   applyTheme();
+
+  function getTensionTier(gs) {
+    if (!state.fxEnabled || !gs || gs.phase !== "PLAYING" || !gs.pendingDrawCount) return 0;
+    const n = gs.pendingDrawCount;
+    if (n >= 14) return 4;
+    if (n >= 9) return 3;
+    if (n >= 5) return 2;
+    return 1;
+  }
+
+  function updateTensionOverlay() {
+    const el = document.getElementById("tension-overlay");
+    if (!el) return;
+    const gs = state.room?.inGame ? state.room.gameState : null;
+    const tier = getTensionTier(gs);
+    el.className = tier ? `tension-overlay tension-${tier}` : "tension-overlay";
+  }
+
+  function spawnFloatingReaction(targetPlayerId, emoji) {
+    const anchor = document.querySelector(`[data-seat-id="${targetPlayerId}"]`)
+      || document.querySelector(".you-tab")
+      || document.body;
+    const rect = anchor.getBoundingClientRect();
+    const el = document.createElement("div");
+    el.className = "fx-float-emoji";
+    el.textContent = emoji;
+    const x = Math.min(window.innerWidth - 36, Math.max(36, rect.left + rect.width / 2));
+    const y = Math.min(window.innerHeight - 60, Math.max(60, rect.top + rect.height / 2));
+    el.style.left = `${x}px`;
+    el.style.top = `${y}px`;
+    document.body.appendChild(el);
+    window.soundFX.playPop();
+    setTimeout(() => el.remove(), 2250);
+  }
+
+  function launchConfetti() {
+    if (!state.fxEnabled) return;
+    const canvas = document.getElementById("confetti-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const colors = ["#FACC15", "#22C55E", "#38BDF8", "#FB7185", "#A855F7", "#FFFFFF"];
+    const pieces = Array.from({ length: 88 }, () => ({
+      x: canvas.width * (0.15 + Math.random() * 0.7),
+      y: -20 - Math.random() * 140,
+      vx: (Math.random() - 0.5) * 6,
+      vy: 2.6 + Math.random() * 4.5,
+      size: 6 + Math.random() * 6,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 0.22,
+      color: colors[Math.floor(Math.random() * colors.length)],
+    }));
+    const start = performance.now();
+    function step(now) {
+      const elapsed = now - start;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      const alpha = elapsed > 2100 ? Math.max(0, 1 - (elapsed - 2100) / 800) : 1;
+      ctx.globalAlpha = alpha;
+      for (const p of pieces) {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.08;
+        p.rot += p.vrot;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.rot);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.65);
+        ctx.restore();
+      }
+      ctx.globalAlpha = 1;
+      if (elapsed < 2900) requestAnimationFrame(step);
+      else ctx.clearRect(0, 0, canvas.width, canvas.height);
+    }
+    requestAnimationFrame(step);
+  }
+
+  function runPendingFx() {
+    if (!pendingFx) return;
+    const fx = pendingFx;
+    pendingFx = null;
+    if (!state.fxEnabled) return;
+
+    const tableRoot = document.querySelector(".table-root");
+    const ringWrap = document.querySelector(".center-ring-wrap");
+    const ringSvg = document.querySelector(".ring-svg");
+
+    if (fx.shake && tableRoot) {
+      const cls = fx.shake === "heavy" ? "fx-shake-heavy" : "fx-shake-light";
+      tableRoot.classList.remove("fx-shake-light", "fx-shake-heavy");
+      void tableRoot.offsetWidth;
+      tableRoot.classList.add(cls);
+      setTimeout(() => tableRoot.classList.remove(cls), 400);
+    }
+    if (fx.shockwave && ringWrap) {
+      const wave = document.createElement("div");
+      wave.className = `fx-shockwave ${fx.shockwave}`;
+      ringWrap.appendChild(wave);
+      setTimeout(() => wave.remove(), 700);
+    }
+    if (fx.reverseSpin && ringSvg) {
+      ringSvg.classList.remove("fx-reverse-spin");
+      void ringSvg.offsetWidth;
+      ringSvg.classList.add("fx-reverse-spin");
+      setTimeout(() => ringSvg.classList.remove("fx-reverse-spin"), 600);
+    }
+    if (fx.confetti) {
+      launchConfetti();
+    }
+  }
+
+  function getTurnSecondsLeft() {
+    const room = state.room;
+    if (!room || !room.inGame || !room.turnDeadlineMs) return null;
+    const nowSynced = Date.now() + state.clockOffsetMs;
+    return Math.max(0, Math.ceil((room.turnDeadlineMs - nowSynced) / 1000));
+  }
+
+  function updateTimerBadge() {
+    const el = document.getElementById("turn-timer");
+    if (!el) return;
+    const secs = getTurnSecondsLeft();
+    if (secs === null) {
+      el.style.display = "none";
+      return;
+    }
+    el.style.display = "inline-flex";
+    el.textContent = `⏱ ${secs}s`;
+    el.className = secs <= 3 ? "timer-pill urgent" : secs <= 5 ? "timer-pill warn" : "timer-pill";
+
+    const gs = state.room?.gameState;
+    const myTurnNow = gs && gs.phase === "PLAYING" && gs.players[gs.currentPlayerIndex]?.id === state.room.viewerId;
+    if (myTurnNow && secs > 0 && secs <= 5 && secs !== lastTickedSec) {
+      lastTickedSec = secs;
+      window.soundFX.playTick();
+    } else if (secs > 5 || !myTurnNow) {
+      lastTickedSec = null;
+    }
+  }
+  setInterval(updateTimerBadge, 250);
 
   function showToast(msg) {
     state.toast = msg;
@@ -168,9 +327,16 @@
         showToast(data.message);
         return;
       }
+      if (data.type === "reaction") {
+        spawnFloatingReaction(data.playerId, data.emoji);
+        return;
+      }
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
+        if (data.serverNowMs) {
+          state.clockOffsetMs = data.serverNowMs - Date.now();
+        }
         state.actionPending = false;
         clearTimeout(pendingTimer);
         state.lastRoomCode = data.roomCode;
@@ -179,13 +345,54 @@
         const gs = data.gameState;
         if (gs && gs.lastEvent && gs.lastEvent.id > state.lastEventIdSeen) {
           state.lastEventIdSeen = gs.lastEvent.id;
-          window.soundFX.playForPopup(gs.lastEvent.type);
-          if (gs.lastEvent.type !== "INFO") {
-            state.activePopup = gs.lastEvent;
+          const ev = gs.lastEvent;
+          window.soundFX.playForPopup(ev.type, gs.pendingDrawCount || 0);
+          if (ev.type !== "INFO") {
+            state.activePopup = ev;
             clearTimeout(popupTimer);
             popupTimer = setTimeout(() => { state.activePopup = null; render(); }, 1950);
           }
+          // Queue dramatic client-side FX (runs cleanly after render)
+          if (state.fxEnabled) {
+            if (ev.type === "PICK_UP_STACK") {
+              const stack = gs.pendingDrawCount || 0;
+              if (stack >= 9) {
+                pendingFx = { shake: "heavy" };
+                if (navigator.vibrate) navigator.vibrate([40, 30, 50]);
+              } else if (stack >= 5) {
+                pendingFx = { shake: "light" };
+                if (navigator.vibrate) navigator.vibrate(28);
+              }
+            } else if (ev.type === "CANCELLED") {
+              pendingFx = { shockwave: "emerald" };
+              if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
+            } else if (ev.type === "KNOCKING") {
+              pendingFx = { shockwave: "gold" };
+              if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
+            } else if (ev.type === "REVERSE") {
+              pendingFx = { shockwave: "violet", reverseSpin: true };
+            } else if (ev.type === "SUIT_CHANGE") {
+              pendingFx = { shockwave: RED_SUITS.has(gs.activeSuit) ? "red-suit" : "sky" };
+            } else if (ev.type === "COVER_KING") {
+              pendingFx = { shockwave: "gold" };
+            } else if (ev.type === "WIN") {
+              pendingFx = { confetti: true };
+              if (navigator.vibrate) navigator.vibrate([40, 40, 80]);
+            }
+          }
         }
+
+        // Turn-Alert Chime & Gentle Buzz when it becomes YOUR turn
+        const isMyTurnNow = Boolean(
+          data.inGame && gs && gs.phase === "PLAYING" &&
+          gs.players[gs.currentPlayerIndex]?.id === data.viewerId
+        );
+        if (isMyTurnNow && !wasMyTurn) {
+          window.soundFX.playTurnAlert();
+          if (navigator.vibrate) navigator.vibrate([25, 45, 25]);
+        }
+        wasMyTurn = isMyTurnNow;
+
         // Clear selection when turn or hand changes significantly
         if (!gs || (prevRoom?.gameState?.eventCounter !== gs.eventCounter)) {
           state.selectedIds = [];
@@ -193,6 +400,9 @@
         }
         if (!gs || !gs.canSpectateCards) {
           state.revealSpectatorCards = false;
+        }
+        if (data.hasReactedThisRound) {
+          state.showReactionTray = false;
         }
         render();
       }
@@ -363,12 +573,14 @@
   }
 
   function renderHome() {
+    const t = getThemeMeta();
     return `
       <div class="screen-scroll">
         <div class="top-bar">
-          <button class="pill-btn" id="btn-theme">🎨 ${state.theme === "MINIMAL" ? "Minimal" : "Wooden Table"}</button>
+          <button class="pill-btn" id="btn-theme">🎨 ${t.label}</button>
           <div class="row">
             <button class="pill-btn" id="btn-big-cards" style="${state.bigCards ? "background:var(--accent);color:#0F172A;" : ""}">A+ ${state.bigCards ? "Big" : "Normal"}</button>
+            <button class="pill-btn" id="btn-fx" style="${state.fxEnabled ? "background:var(--accent);color:#0F172A;" : ""}">✨ FX</button>
             <button class="circle-btn" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
             <button class="pill-btn" id="btn-rules">❓ Rules</button>
           </div>
@@ -399,13 +611,17 @@
     const isHost = room.hostId === room.viewerId;
     const cfg = room.config;
     const inviteUrl = `${location.origin}/?room=${room.roomCode}`;
+    const t = getThemeMeta();
+    const timerSec = cfg.turnTimerSeconds || 0;
+    const leaderboard = room.leaderboard || [];
 
     return `
       <div class="screen-scroll">
         <div class="top-bar">
           <button class="pill-btn" id="btn-leave">← Leave</button>
           <div class="row">
-            <button class="pill-btn" id="btn-theme">🎨 ${state.theme === "MINIMAL" ? "Minimal" : "Wooden"}</button>
+            <button class="pill-btn" id="btn-theme">🎨 ${t.label}</button>
+            <button class="pill-btn" id="btn-fx" style="${state.fxEnabled ? "background:var(--accent);color:#0F172A;" : ""}">✨</button>
             <button class="circle-btn" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
           </div>
         </div>
@@ -422,7 +638,19 @@
 
           <div class="row between">
             <span class="section-label">Players (${room.seats.length} / 6)</span>
-            ${isHost ? `
+            ${leaderboard.length ? `
+            <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
+            <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
+              ${leaderboard.slice(0, 6).map((row, idx) => `
+                <div class="lb-row">
+                  <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
+                  <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${isHost ? `
               <div class="row">
                 <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 6 ? "disabled" : ""}>+ AI Bot</button>
                 <button class="pill-btn" id="btn-rem-bot">- Bot</button>
@@ -446,6 +674,18 @@
               `;
             }).join("")}
           </div>
+
+          ${leaderboard.length ? `
+            <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
+            <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
+              ${leaderboard.slice(0, 6).map((row, idx) => `
+                <div class="lb-row">
+                  <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
+                  <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
 
           ${isHost ? `
             <button class="btn btn-primary btn-full" id="btn-start-game" ${room.seats.length < 2 ? "disabled" : ""}>
@@ -504,11 +744,35 @@
               </div>
               <div class="chip ${cfg.noAssist ? "selected" : ""}" style="flex:0 0 64px;">${cfg.noAssist ? "ON" : "OFF"}</div>
             </div>
+
+            <span class="section-label">Turn Timer (Miss Go on Timeout — No Pickup)</span>
+            <div class="row">
+              ${[[0, "OFF"], [10, "10s"], [15, "15s"], [20, "20s"], [30, "30s"]].map(([s, l]) =>
+                `<div class="chip ${timerSec === s ? "selected" : ""}" data-cfg-timer="${s}">${l}</div>`
+              ).join("")}
+            </div>
+            <div class="row">
+              <input class="text-input" id="input-custom-timer" type="number" min="5" max="120" placeholder="Custom secs (5–120)" value="${timerSec > 0 ? timerSec : ""}" style="padding:8px 10px;font-size:13px;" />
+              <button class="btn btn-ghost" id="btn-set-timer" style="padding:8px 14px;font-size:12px;">SET</button>
+            </div>
           ` : `
             <div style="text-align:center;color:var(--muted);font-size:13px;padding:8px 0;">
               Waiting for host to deal cards…
+              ${timerSec > 0 ? `<div style="margin-top:4px;color:var(--accent);font-weight:800;">⏱ Turn Timer: ${timerSec}s</div>` : ""}
             </div>
           `}
+
+          ${leaderboard.length ? `
+            <span class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</span>
+            <div style="display:flex;flex-direction:column;gap:5px;">
+              ${leaderboard.map((row, idx) => `
+                <div class="lb-row">
+                  <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
+                  <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
         </div>
       </div>
     `;
@@ -593,7 +857,7 @@
           `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`
         ).join("");
         return `
-          <div class="opp-seat">
+          <div class="opp-seat" data-seat-id="${p.id}">
             <div class="row wrap" style="justify-content:center;gap:3px;max-width:210px;">${chips}</div>
             ${oppTag(p)}
           </div>
@@ -601,7 +865,7 @@
       }
       const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 8);
       return `
-        <div class="opp-seat">
+        <div class="opp-seat" data-seat-id="${p.id}">
           <div class="opp-cards-h">${"<div class='mini-back'></div>".repeat(cnt)}</div>
           ${oppTag(p)}
         </div>
@@ -615,12 +879,12 @@
         ).join("");
         const stack = `<div style="display:flex;flex-direction:column;gap:3px;">${chips}</div>`;
         const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
-        return `<div class="side-seat">${isLeft ? stack + meta : meta + stack}</div>`;
+        return `<div class="side-seat" data-seat-id="${p.id}">${isLeft ? stack + meta : meta + stack}</div>`;
       }
       const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 7);
       const stack = `<div class="opp-cards-v" style="margin-${isLeft ? "left" : "right"}:-18px;">${"<div class='mini-back-v'></div>".repeat(cnt)}</div>`;
       const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
-      return `<div class="side-seat">${isLeft ? stack + meta : meta + stack}</div>`;
+      return `<div class="side-seat" data-seat-id="${p.id}">${isLeft ? stack + meta : meta + stack}</div>`;
     }
 
     let promptHtml = "";
@@ -644,19 +908,25 @@
       ? `R${gs.roundNumber} • ${me.points}/${gs.config.targetPoints}`
       : gs.config.matchFormat === "KNOCKOUT" ? `KO R${gs.roundNumber}` : room.roomCode;
 
+    const tensionTier = getTensionTier(gs);
+    const tensionCls = tensionTier ? `tension-${tensionTier}` : "";
+    const secsLeft = getTurnSecondsLeft();
+
     return `
       <div class="table-root">
         <div class="table-top-band">
           <div class="corner-left">
             <button class="circle-btn light" id="btn-back-lobby">←</button>
             <span class="pill-btn" style="padding:5px 10px;font-size:11px;">${fmtTag}</span>
+            <span id="turn-timer" class="timer-pill ${secsLeft !== null && secsLeft <= 3 ? "urgent" : secsLeft !== null && secsLeft <= 5 ? "warn" : ""}" style="display:${secsLeft !== null ? "inline-flex" : "none"};">⏱ ${secsLeft !== null ? `${secsLeft}s` : ""}</span>
           </div>
           <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
           <div class="corner-right">
             ${gs.canSpectateCards ? `<button class="circle-btn light" id="btn-spectate-eye" style="background:${revealOthers ? "#FACC15" : "var(--accent)"};" title="Show/Hide Cards">${revealOthers ? "👁" : "🙈"}</button>` : ""}
             <button class="circle-btn light" id="btn-big-cards" style="font-size:13px;font-weight:900;${state.bigCards ? "background:var(--accent);color:#0F172A;" : ""}" title="Toggle Big Cards">A+</button>
-            <button class="circle-btn light" id="btn-theme">🎨</button>
-            <button class="circle-btn light" id="btn-sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
+            <button class="circle-btn light" id="btn-fx" style="${state.fxEnabled ? "background:var(--accent);color:#0F172A;" : "opacity:0.65;"}" title="Toggle Table FX">✨</button>
+            <button class="circle-btn light" id="btn-theme" title="Switch Theme">🎨</button>
+            <button class="circle-btn light" id="btn-sound" title="Sound">${state.soundEnabled ? "🔊" : "🔇"}</button>
           </div>
         </div>
 
@@ -664,12 +934,12 @@
           <div class="side-slot left">${leftOpp ? renderSideOpp(leftOpp, true) : ""}</div>
 
           <div class="center-ring-col">
-            <div class="center-ring-wrap">
+            <div class="center-ring-wrap ${tensionCls}">
               ${renderRingSVG(gs.direction)}
               <div class="piles-row">
                 <div class="pile-slot" id="pile-draw">
                   <div class="card pile-card back"><div class="card-back-inner"><span class="deck-count">${gs.drawPileCount}</span></div></div>
-                  ${gs.pendingDrawCount > 0 ? `<span class="stack-badge">+${gs.pendingDrawCount}</span>` : ""}
+                  ${gs.pendingDrawCount > 0 ? `<span class="stack-badge ${tensionCls}">+${gs.pendingDrawCount}</span>` : ""}
                 </div>
                 <div class="pile-slot" id="pile-discard">
                   ${gs.discardTop ? renderCardHTML(gs.discardTop, { pile: true, style: "transform:rotate(8deg);" }) : ""}
@@ -680,7 +950,7 @@
                 <span>${SUIT_NAMES[gs.activeSuit]}</span>
               </div>
             </div>
-            <div class="you-tab ${isMyTurn ? "turn" : ""}">
+            <div class="you-tab ${isMyTurn ? "turn" : ""}" data-seat-id="${me.id}">
               ${(me.teamId !== null && me.teamId !== undefined) ? `<span class="team-dot team-${me.teamId}"></span>` : ""}
               <span>${escapeHtml(me.name.toUpperCase())}</span>
               <span>${me.cardCount}</span>
@@ -693,12 +963,22 @@
         <div class="table-bottom-band">
           ${promptHtml}
           <div class="action-bar">
-            <button class="btn ${gs.pendingDrawCount > 0 ? "btn-danger" : "btn-ghost"}" id="btn-draw" ${!isMyTurn ? "disabled" : ""}>${drawBtnLabel}</button>
             <button class="btn btn-success" id="btn-play" ${(!isMyTurn || !selectedCards.length) ? "disabled" : ""}>PLAY${selectedCards.length > 1 ? ` (${selectedCards.length})` : ""}</button>
             <button class="btn btn-knock ${(me.hasKnocked || state.knockArmed) ? "active" : ""}" id="btn-knock" ${(!canPressKnock || me.hasKnocked) ? "disabled" : ""}>
               🔔 ${me.hasKnocked ? "KNOCKED!" : state.knockArmed ? "KNOCK ON" : "KNOCKING"}
             </button>
+            <button class="btn ${gs.pendingDrawCount > 0 ? "btn-danger" : "btn-ghost"}" id="btn-draw" ${!isMyTurn ? "disabled" : ""}>${drawBtnLabel}</button>
             <button class="btn btn-ghost" id="btn-sort">⇅ ${state.sortBySuit ? "SUIT" : "RANK"}</button>
+            <div class="reaction-wrap">
+              <button class="btn btn-ghost" id="btn-react-toggle" ${room.hasReactedThisRound ? "disabled" : ""} style="padding:8px 10px;" title="${room.hasReactedThisRound ? "1 reaction per round" : "Send Reaction"}">
+                ${room.hasReactedThisRound ? "✓" : "😊"}
+              </button>
+              ${state.showReactionTray && !room.hasReactedThisRound ? `
+                <div class="reaction-tray">
+                  ${REACTION_EMOJIS.map(em => `<button class="reaction-emoji-btn" data-react-emoji="${em}">${em}</button>`).join("")}
+                </div>
+              ` : ""}
+            </div>
           </div>
 
           <div class="hand-wrap" id="hand-wrap">
@@ -784,10 +1064,25 @@
       : ko ? `${ko.name.toUpperCase()} KNOCKED OUT!` : `ROUND ${gs.roundNumber} COMPLETE`;
 
     const last5 = gs.lastFiveCards || [];
+    const awards = isMatchOver ? (room.matchAwards || []) : [];
+    const leaderboard = isMatchOver ? (room.leaderboard || []) : [];
+
     return `
       <div class="modal-backdrop">
         <div class="modal-card">
           <div style="font-size:22px;font-weight:900;color:var(--accent);text-align:center;">${escapeHtml(title)}</div>
+
+          ${awards.length ? `
+            <div class="section-label">Match Awards</div>
+            <div style="width:100%;display:flex;flex-direction:column;gap:6px;">
+              ${awards.map(a => `
+                <div class="award-chip">
+                  <span><strong>${escapeHtml(a.title)}</strong> · ${escapeHtml(a.playerName)}</span>
+                  <span style="color:var(--accent);font-weight:800;">${escapeHtml(a.detail)}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
 
           ${last5.length ? `
             <div class="section-label">Last ${last5.length} Cards Played</div>
@@ -818,6 +1113,18 @@
               `;
             }).join("")}
           </div>
+
+          ${leaderboard.length ? `
+            <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
+            <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
+              ${leaderboard.slice(0, 6).map((row, idx) => `
+                <div class="lb-row">
+                  <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
+                  <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
+                </div>
+              `).join("")}
+            </div>
+          ` : ""}
 
           ${isHost ? `
             <div class="row" style="width:100%;margin-top:6px;">
@@ -869,10 +1176,18 @@
     const byId = (id) => document.getElementById(id);
 
     byId("btn-theme")?.addEventListener("click", () => {
-      state.theme = state.theme === "MINIMAL" ? "WOODEN" : "MINIMAL";
+      const idx = THEMES.findIndex(t => t.id === state.theme);
+      state.theme = THEMES[(idx + 1) % THEMES.length].id;
       localStorage.setItem("bj_theme", state.theme);
       applyTheme();
       render();
+    });
+
+    byId("btn-fx")?.addEventListener("click", () => {
+      state.fxEnabled = !state.fxEnabled;
+      localStorage.setItem("bj_fx_enabled", String(state.fxEnabled));
+      updateTensionOverlay();
+      showToast(state.fxEnabled ? "✨ Table FX ON" : "Table FX OFF");
     });
 
     byId("btn-big-cards")?.addEventListener("click", () => {
@@ -963,6 +1278,18 @@
     byId("btn-shuffle-teams")?.addEventListener("click", () =>
       send({ type: "shuffle_teams" })
     );
+    document.querySelectorAll("[data-cfg-timer]").forEach(el =>
+      el.addEventListener("click", () => send({ type: "update_config", config: { turnTimerSeconds: Number(el.dataset.cfgTimer) } }))
+    );
+    byId("btn-set-timer")?.addEventListener("click", () => {
+      const val = Number(byId("input-custom-timer")?.value || 0);
+      if (val === 0) {
+        send({ type: "update_config", config: { turnTimerSeconds: 0 } });
+      } else {
+        const clamped = Math.max(5, Math.min(120, Math.round(val)));
+        send({ type: "update_config", config: { turnTimerSeconds: clamped } });
+      }
+    });
 
     // Table events
     byId("btn-back-lobby")?.addEventListener("click", () => {
@@ -1016,6 +1343,17 @@
       state.sortBySuit = !state.sortBySuit;
       send({ type: "sort_hand", bySuit: state.sortBySuit });
     });
+
+    byId("btn-react-toggle")?.addEventListener("click", () => {
+      state.showReactionTray = !state.showReactionTray;
+      render();
+    });
+    document.querySelectorAll("[data-react-emoji]").forEach(el =>
+      el.addEventListener("click", () => {
+        state.showReactionTray = false;
+        send({ type: "send_reaction", emoji: el.dataset.reactEmoji });
+      })
+    );
 
     document.querySelectorAll("[data-pick-suit]").forEach(el =>
       el.addEventListener("click", () => send({ type: "choose_suit", suit: el.dataset.pickSuit }))
@@ -1233,7 +1571,9 @@
     if (state.toast) html += `<div class="toast">${escapeHtml(state.toast)}</div>`;
 
     root.innerHTML = html;
+    updateTensionOverlay();
     bindEvents();
+    runPendingFx();
   }
 
   window.addEventListener("resize", () => { if (state.room?.inGame) render(); });

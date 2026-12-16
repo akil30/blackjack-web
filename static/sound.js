@@ -41,9 +41,34 @@ class SoundFX {
     this._tone(780, 0.05, "triangle", 0.12);
   }
 
-  playStack() {
-    this._tone(160, 0.18, "sawtooth", 0.18);
-    this._tone(480, 0.14, "triangle", 0.12, 0.03);
+  playStack(total = 2) {
+    const tier = total >= 14 ? 4 : total >= 9 ? 3 : total >= 5 ? 2 : 1;
+    const bassFreq = 140 + tier * 24;
+    const stingFreq = 380 + tier * 95;
+    const vol = Math.min(0.24, 0.14 + tier * 0.025);
+    this._tone(bassFreq, 0.18 + tier * 0.03, "sawtooth", vol);
+    this._tone(stingFreq, 0.14 + tier * 0.03, "triangle", vol * 0.78, 0.03);
+    if (tier >= 3) {
+      this._tone(stingFreq * 1.25, 0.18, "sawtooth", 0.13, 0.07);
+    }
+    if (tier >= 4) {
+      this._tone(92, 0.28, "triangle", 0.24, 0);
+      this._tone(stingFreq * 1.5, 0.22, "triangle", 0.14, 0.11);
+    }
+  }
+
+  playTurnAlert() {
+    this._tone(587.33, 0.13, "sine", 0.12, 0);
+    this._tone(880.0, 0.18, "sine", 0.14, 0.09);
+  }
+
+  playTick() {
+    this._tone(980, 0.035, "triangle", 0.085, 0);
+  }
+
+  playPop() {
+    this._tone(420, 0.06, "sine", 0.11, 0);
+    this._tone(660, 0.08, "sine", 0.1, 0.04);
   }
 
   playCancel() {
@@ -78,9 +103,9 @@ class SoundFX {
     });
   }
 
-  playForPopup(type) {
+  playForPopup(type, pendingDrawCount = 0) {
     switch (type) {
-      case "PICK_UP_STACK": this.playStack(); break;
+      case "PICK_UP_STACK": this.playStack(pendingDrawCount || 2); break;
       case "CANCELLED":
       case "SAFE": this.playCancel(); break;
       case "MISS_A_GO": this.playSkip(); break;
