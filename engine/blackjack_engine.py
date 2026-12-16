@@ -801,6 +801,42 @@ def accept_skip(state: dict) -> dict:
     return _advance_turn(nxt)
 
 
+def timeout_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
+    """
+    Called when a player's custom turn timer expires:
+    - Normal turn (or King cover): player misses their go with NO card pickup!
+    - Ace suit choice: keeps the Ace's own suit and advances turn.
+    - Active +2/+5 stack: player takes the stack (so nobody can dodge +5 by timing out).
+    - Active Miss-a-Go (8): accepts the skip.
+    """
+    if state["phase"] != "PLAYING":
+        return state
+    if state["awaitingSuitChoice"]:
+        top_suit = state["discardPile"][-1]["suit"]
+        return choose_ace_suit(state, top_suit)
+    if state["pendingDrawCount"] > 0:
+        return draw_card(state, rng)
+    if state["pendingSkipCount"] > 0:
+        return accept_skip(state)
+
+    nxt = copy.deepcopy(state)
+    player = nxt["players"][nxt["currentPlayerIndex"]]
+    ev_id = nxt["eventCounter"] + 1
+    nxt["mustCoverKingSuit"] = None
+    nxt["lastActorId"] = player["id"]
+    nxt["lastActionKind"] = "SKIP"
+    nxt["seatBubble"] = {"playerId": player["id"], "text": "Time's up!", "eventId": ev_id}
+    nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} timed out (missed a go)")
+    nxt["eventCounter"] = ev_id
+    nxt["lastEvent"] = {
+        "id": ev_id,
+        "title": "TIME'S UP!",
+        "subtitle": f"{player['name']} missed a go",
+        "type": "MISS_A_GO",
+    }
+    return _advance_turn(nxt)
+
+
 def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
     winner = state["players"][winner_idx]
     ev_id = state["eventCounter"] + 1
