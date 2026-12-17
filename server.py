@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from engine.ai_player import choose_ai_action, compute_thinking_time
 from engine.blackjack_engine import (
+    SPECIAL_POWERS,
     accept_skip,
     apply_wrong_card_penalty,
     call_knocking,
@@ -33,6 +34,7 @@ from engine.blackjack_engine import (
     start_new_match,
     start_next_round,
     timeout_turn,
+    use_special_power,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -66,6 +68,7 @@ class Room:
             "targetPoints": 3,
             "noAssist": False,
             "teamMode": False,
+            "specialPowers": False,
             "turnTimerSeconds": 0,  # 0 = OFF, else 5..120 seconds
             "aiDifficulty": "MEDIUM",
             "gameSpeed": "SLOW",
@@ -79,6 +82,7 @@ class Room:
         self.thinking_cue: Optional[str] = None
         self.ai_task: Optional[asyncio.Task] = None
         self.timer_task: Optional[asyncio.Task] = None
+        self.xray_task: Optional[asyncio.Task] = None
         self.turn_deadline_ms: Optional[int] = None
         self.turn_started_ms: float = time.time() * 1000.0
         self.reacted_this_round: Set[str] = set()
@@ -108,6 +112,14 @@ class Room:
             self.timer_task.cancel()
         self.timer_task = None
         self.turn_deadline_ms = None
+
+    def cancel_xray(self):
+        if self.xray_task and not self.xray_task.done():
+            self.xray_task.cancel()
+        self.xray_task = None
+        if self.game_state:
+            self.game_state["xrayViewerId"] = None
+            self.game_state["xrayExpiresMs"] = None
 
     def record_turn_metrics(self, prev_state: Optional[dict], new_state: dict):
         if not new_state:
@@ -213,11 +225,13 @@ class Room:
             viewer_idx >= 0
             and (st["players"][viewer_idx]["isEliminated"] or st["players"][viewer_idx]["isSafeThisRound"])
         )
+        is_xray_viewer = bool(st.get("xrayViewerId") == viewer_id and st["phase"] == "PLAYING")
 
         projected_players = []
         for idx, p in enumerate(st["players"]):
             is_viewer = idx == viewer_idx
             seat_meta = next((s for s in self.seats if s["id"] == p["id"]), None)
+            sp_id = p.get("secretPower")
             projected_players.append(
                 {
                     "id": p["id"],
@@ -226,11 +240,16 @@ class Room:
                     "teamId": p.get("teamId"),
                     "connected": True if p["isAi"] else bool(seat_meta and seat_meta.get("connected", True)),
                     "cardCount": len(p["hand"]),
-                    "hand": p["hand"] if (is_viewer or reveal_all or is_spectator) else [],
+                    "hand": p["hand"] if (is_viewer or reveal_all or is_spectator or is_xray_viewer) else [],
                     "points": p["points"],
                     "isEliminated": p["isEliminated"],
                     "isSafeThisRound": p["isSafeThisRound"],
                     "hasKnocked": p["hasKnocked"],
+                    "hasSecretPower": bool(sp_id),
+                    "secretPower": SPECIAL_POWERS[sp_id] if (is_viewer and sp_id in SPECIAL_POWERS) else None,
+                    "shieldActive": bool(p.get("shieldActive", False)),
+                    "frozenTurns": int(p.get("frozenTurns", 0)),
+                    "extraTurns": int(p.get("extraTurns", 0)),
                 }
             )
 
@@ -271,6 +290,11 @@ class Room:
             "lastEvent": st["lastEvent"],
             "lastActorId": st["lastActorId"],
             "lastActionKind": st["lastActionKind"],
+            "lastPlayCount": st.get("lastPlayCount", 0),
+            "lastPowerDrop": st.get("lastPowerDrop"),
+            "xrayViewerId": st.get("xrayViewerId"),
+            "xrayExpiresMs": st.get("xrayExpiresMs"),
+            "isXrayActive": is_xray_viewer,
             "seatBubble": st["seatBubble"],
             "recentMoves": st["recentMoves"],
             "eventCounter": st["eventCounter"],
@@ -345,6 +369,27 @@ def schedule_ai_if_needed(room: Room, extra_buffer: float = 0.45):
     schedule_turn_handlers(room, extra_buffer)
 
 
+def start_xray_timer(room: Room, viewer_id: str):
+    room.cancel_xray()
+    st = room.game_state
+    if not st:
+        return
+    st["xrayViewerId"] = viewer_id
+    st["xrayExpiresMs"] = int(time.time() * 1000) + 5000
+
+    async def _expire():
+        try:
+            await asyncio.sleep(5.0)
+            if room.game_state and room.game_state.get("xrayViewerId") == viewer_id:
+                room.game_state["xrayViewerId"] = None
+                room.game_state["xrayExpiresMs"] = None
+                await broadcast_room(room)
+        except asyncio.CancelledError:
+            return
+
+    room.xray_task = asyncio.create_task(_expire())
+
+
 async def _run_ai_turn(room: Room, extra_buffer: float):
     try:
         if extra_buffer > 0:
@@ -402,6 +447,16 @@ async def _run_ai_turn(room: Room, extra_buffer: float):
                     await broadcast_room(room)
                     await asyncio.sleep(step_sec)
             room.game_state = final_state
+        elif action["type"] == "USE_POWER":
+            room.game_state = use_special_power(
+                st,
+                st["currentPlayerIndex"],
+                target_player_id=action.get("targetPlayerId"),
+                card_id=action.get("cardId"),
+                suit=action.get("suit"),
+            )
+            if room.game_state.get("xrayViewerId") == cur["id"]:
+                start_xray_timer(room, cur["id"])
         elif action["type"] == "CHOOSE_SUIT":
             room.game_state = choose_ace_suit(st, action["suit"])
         elif action["type"] == "SKIP":
@@ -508,6 +563,8 @@ async def websocket_endpoint(ws: WebSocket):
                         room.config["noAssist"] = cfg["noAssist"]
                     if isinstance(cfg.get("teamMode"), bool):
                         room.config["teamMode"] = cfg["teamMode"]
+                    if isinstance(cfg.get("specialPowers"), bool):
+                        room.config["specialPowers"] = cfg["specialPowers"]
                     if isinstance(cfg.get("turnTimerSeconds"), int):
                         tval = cfg["turnTimerSeconds"]
                         room.config["turnTimerSeconds"] = 0 if tval <= 0 else max(5, min(120, tval))
@@ -630,6 +687,23 @@ async def websocket_endpoint(ws: WebSocket):
                     elif mtype == "call_knocking":
                         room.game_state = call_knocking(st, p_idx)
                         await broadcast_room(room)
+
+                    elif mtype == "use_power":
+                        if p_idx == st["currentPlayerIndex"] and st["phase"] == "PLAYING" and not st["awaitingSuitChoice"]:
+                            updated = use_special_power(
+                                st,
+                                p_idx,
+                                target_player_id=msg.get("targetPlayerId"),
+                                card_id=msg.get("cardId"),
+                                suit=msg.get("suit"),
+                            )
+                            if updated is not st:
+                                room.game_state = updated
+                                if updated.get("xrayViewerId") == player_id:
+                                    start_xray_timer(room, player_id)
+                                room.record_turn_metrics(st, room.game_state)
+                                schedule_turn_handlers(room, extra_buffer=0.65)
+                                await broadcast_room(room)
 
                     elif mtype == "reorder_hand":
                         fi = msg.get("fromIndex")
