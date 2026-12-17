@@ -157,6 +157,100 @@ def _next_surviving_starter(players: List[dict], prev_starter_index: int) -> int
 
 TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green"}
 
+SPECIAL_POWERS: Dict[str, dict] = {
+    "XRAY": {
+        "id": "XRAY",
+        "icon": "👁",
+        "name": "X-Ray Vision",
+        "desc": "Peek at everyone's cards for 5 seconds! Only you can see them.",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "CARD_SWAP": {
+        "id": "CARD_SWAP",
+        "icon": "🔄",
+        "name": "Card Swap",
+        "desc": "Pick an opponent and 1 of your cards to swap with a random card from their hand.",
+        "needsTargetPlayer": True,
+        "needsCard": True,
+        "needsSuit": False,
+    },
+    "SHIELD": {
+        "id": "SHIELD",
+        "icon": "🛡",
+        "name": "Shield",
+        "desc": "Activate a glowing shield around your seat to block the next +2, +5, or 8 Skip aimed at you!",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "SUIT_MAGNET": {
+        "id": "SUIT_MAGNET",
+        "icon": "🧲",
+        "name": "Suit Magnet",
+        "desc": "Change the active suit to any suit right now — no Ace needed!",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": True,
+    },
+    "DOUBLE_TURN": {
+        "id": "DOUBLE_TURN",
+        "icon": "⚡",
+        "name": "Double Turn",
+        "desc": "Take an extra turn immediately after your current turn finishes!",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "STACK_BOOST": {
+        "id": "STACK_BOOST",
+        "icon": "🔥",
+        "name": "Stack Booster",
+        "desc": "Slap +2 onto the active stack (or start a +2 stack right now) and pass the turn!",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "HAND_SCRAMBLE": {
+        "id": "HAND_SCRAMBLE",
+        "icon": "🌪",
+        "name": "Hand Scramble",
+        "desc": "Pick an opponent to shuffle up to 2 of their cards back into the deck and draw fresh ones.",
+        "needsTargetPlayer": True,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "MIRROR_BOUNCE": {
+        "id": "MIRROR_BOUNCE",
+        "icon": "🪞",
+        "name": "Mirror Bounce",
+        "desc": "When a +2, +5, or 8 Skip is aimed at you, bounce the entire attack straight back at the sender!",
+        "needsTargetPlayer": False,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+    "FORCED_GIFT": {
+        "id": "FORCED_GIFT",
+        "icon": "🎁",
+        "name": "Forced Gift",
+        "desc": "Pick 1 card from your hand and force an opponent to take it (can't use on your last card).",
+        "needsTargetPlayer": True,
+        "needsCard": True,
+        "needsSuit": False,
+    },
+    "ICE_FREEZE": {
+        "id": "ICE_FREEZE",
+        "icon": "🧊",
+        "name": "Ice Freeze",
+        "desc": "Pick any opponent to freeze in ice — they automatically miss their next turn!",
+        "needsTargetPlayer": True,
+        "needsCard": False,
+        "needsSuit": False,
+    },
+}
+POWER_IDS = tuple(SPECIAL_POWERS.keys())
+
 
 def _team_count_for(player_count: int, config: dict) -> int:
     if not config.get("teamMode", False):
@@ -188,6 +282,10 @@ def start_new_match(
             "isEliminated": False,
             "isSafeThisRound": False,
             "hasKnocked": False,
+            "secretPower": None,
+            "shieldActive": False,
+            "frozenTurns": 0,
+            "extraTurns": 0,
         }
         for idx, p in enumerate(players_meta)
     ]
@@ -222,11 +320,20 @@ def _deal_round(
     rng.shuffle(deck)
     dealt = []
     for p in players:
+        base_reset = {
+            **p,
+            "isSafeThisRound": False,
+            "hasKnocked": False,
+            "secretPower": None,
+            "shieldActive": False,
+            "frozenTurns": 0,
+            "extraTurns": 0,
+        }
         if p["isEliminated"]:
-            dealt.append({**p, "hand": [], "isSafeThisRound": False, "hasKnocked": False})
+            dealt.append({**base_reset, "hand": []})
         else:
             hand = [deck.pop(0) for _ in range(STARTING_HAND_SIZE)]
-            dealt.append({**p, "hand": sort_hand_by_rank(hand), "isSafeThisRound": False, "hasKnocked": False})
+            dealt.append({**base_reset, "hand": sort_hand_by_rank(hand)})
     starter_card = deck.pop(0)
     if not (0 <= starter_index < len(dealt)) or dealt[starter_index]["isEliminated"]:
         starter_index = next((i for i, p in enumerate(dealt) if not p["isEliminated"]), 0)
@@ -258,6 +365,8 @@ def _deal_round(
         },
         "lastActorId": None,
         "lastActionKind": "NONE",
+        "lastPlayCount": 0,
+        "lastAttackActorId": None,
         "seatBubble": None,
         "recentMoves": [],
         "missedSuitsByPlayer": {},
@@ -265,6 +374,11 @@ def _deal_round(
         "redJacksSpentByPlayer": {},
         "eventCounter": 1,
         "turnNumber": 1,
+        "nextPowerDropTurn": 1 + rng.randint(5, 9),
+        "powerDropRecipients": [],
+        "lastPowerDrop": None,
+        "xrayViewerId": None,
+        "xrayExpiresMs": None,
     }
 
 
@@ -570,25 +684,29 @@ def play_cards(
         if after_red:
             fresh = sum(draw_penalty(c) for c in after_red)
             nxt["pendingDrawCount"] = fresh
+            nxt["lastAttackActorId"] = player["id"]
+            nxt["lastPlayCount"] = len(cards)
             nxt["lastEvent"] = {
                 "id": ev_id,
                 "title": f"CANCELLED & +{fresh}!" if state["pendingDrawCount"] > 0 else f"+{fresh} STACK!",
                 "subtitle": f"{player['name']} played {cards_text}",
                 "type": "PICK_UP_STACK",
             }
-            return _advance_turn(nxt)
+            return _advance_turn(nxt, rng)
         if had_prior:
             cancelled_amt = state["pendingDrawCount"] + sum(
                 draw_penalty(c) for c in effect_group[:last_red_idx]
             )
             nxt["pendingDrawCount"] = 0
+            nxt["lastAttackActorId"] = None
+            nxt["lastPlayCount"] = len(cards)
             nxt["lastEvent"] = {
                 "id": ev_id,
                 "title": "CANCELLED!",
                 "subtitle": f"{player['name']} cancelled +{cancelled_amt} with {card_label(last_card)}",
                 "type": "CANCELLED",
             }
-            return _advance_turn(nxt)
+            return _advance_turn(nxt, rng)
 
     # 2s and Black Jacks
     added_penalty = sum(draw_penalty(c) for c in effect_group)
@@ -600,26 +718,30 @@ def play_cards(
             else (f"+{new_total} BLACK JACK!" if any(is_black_jack(c) for c in effect_group) else f"+{new_total} PICK UP!")
         )
         nxt["pendingDrawCount"] = new_total
+        nxt["lastAttackActorId"] = player["id"]
+        nxt["lastPlayCount"] = len(cards)
         nxt["lastEvent"] = {
             "id": ev_id,
             "title": label,
             "subtitle": f"{player['name']} played {cards_text}",
             "type": "PICK_UP_STACK",
         }
-        return _advance_turn(nxt)
+        return _advance_turn(nxt, rng)
 
     # 8s (Miss a Go)
     if rank == "8":
         active_cnt = len(active_players_in_round(nxt))
         new_skips = 1 if active_cnt == 2 else len(effect_group)
         nxt["pendingSkipCount"] = new_skips
+        nxt["lastAttackActorId"] = player["id"]
+        nxt["lastPlayCount"] = len(cards)
         nxt["lastEvent"] = {
             "id": ev_id,
             "title": f"MISS {new_skips} GOES!" if new_skips > 1 else "MISS A GO!",
             "subtitle": f"{player['name']} played {cards_text}",
             "type": "MISS_A_GO",
         }
-        return _advance_turn(nxt)
+        return _advance_turn(nxt, rng)
 
     # Queens (Reverse; in 1v1 always back to you)
     if rank == "Q":
@@ -667,6 +789,7 @@ def play_cards(
         return nxt
 
     # Normal play
+    nxt["lastPlayCount"] = len(cards)
     if declare_knocking and knocked_after:
         nxt["lastEvent"] = {
             "id": ev_id,
@@ -681,7 +804,7 @@ def play_cards(
             "subtitle": f"{player['name']} played {cards_text}",
             "type": "INFO",
         }
-    return _advance_turn(nxt)
+    return _advance_turn(nxt, rng)
 
 
 def choose_ace_suit(state: dict, suit: str) -> dict:
@@ -942,16 +1065,342 @@ def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
     return _advance_turn(state)
 
 
-def _advance_turn(state: dict) -> dict:
+def _maybe_drop_mystery_power(state: dict, rng: Optional[random.Random] = None) -> dict:
+    if not state["config"].get("specialPowers", False) or state["phase"] != "PLAYING":
+        return state
+    if state["turnNumber"] < state.get("nextPowerDropTurn", 999999):
+        return state
+    rng = rng or random.Random()
+    eligible = [
+        p for p in active_players_in_round(state)
+        if not p.get("secretPower")
+    ]
+    if not eligible:
+        state["nextPowerDropTurn"] = state["turnNumber"] + rng.randint(5, 9)
+        return state
+    prior = set(state.get("powerDropRecipients") or [])
+    fresh = [p for p in eligible if p["id"] not in prior]
+    pool = fresh if fresh else eligible
+    if not fresh:
+        state["powerDropRecipients"] = []
+    recipient = rng.choice(pool)
+    power_id = rng.choice(POWER_IDS)
+    recipient["secretPower"] = power_id
+    state.setdefault("powerDropRecipients", []).append(recipient["id"])
+    state["nextPowerDropTurn"] = state["turnNumber"] + rng.randint(5, 9)
+    drop_id = state["eventCounter"] + 1
+    state["eventCounter"] = drop_id
+    state["lastPowerDrop"] = {
+        "id": drop_id,
+        "playerId": recipient["id"],
+        "playerName": recipient["name"],
+    }
+    return state
+
+
+def use_special_power(
+    state: dict,
+    player_index: int,
+    target_player_id: Optional[str] = None,
+    card_id: Optional[str] = None,
+    suit: Optional[str] = None,
+    rng: Optional[random.Random] = None,
+) -> dict:
+    if state["phase"] != "PLAYING" or state["awaitingSuitChoice"]:
+        return state
+    if player_index != state["currentPlayerIndex"]:
+        return state
+    rng = rng or random.Random()
+    nxt = copy.deepcopy(state)
+    player = nxt["players"][player_index]
+    power_id = player.get("secretPower")
+    if not power_id or power_id not in SPECIAL_POWERS:
+        return state
+
+    ev_id = nxt["eventCounter"] + 1
+    active_opps = [
+        p for p in nxt["players"]
+        if p["id"] != player["id"] and not p["isEliminated"] and not p["isSafeThisRound"]
+    ]
+    target = next((p for p in active_opps if p["id"] == target_player_id), None)
+
+    if power_id == "XRAY":
+        player["secretPower"] = None
+        nxt["xrayViewerId"] = player["id"]
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": "👁 X-Ray Vision!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} used 👁 X-Ray Vision!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "👁 X-RAY VISION!",
+            "subtitle": f"{player['name']} is peeking at everyone's cards for 5s!",
+            "type": "POWER_XRAY",
+        }
+        return nxt
+
+    if power_id == "SHIELD":
+        player["secretPower"] = None
+        if nxt["pendingDrawCount"] > 0 or nxt["pendingSkipCount"] > 0:
+            nxt["pendingDrawCount"] = 0
+            nxt["pendingSkipCount"] = 0
+            nxt["lastAttackActorId"] = None
+            nxt["lastActorId"] = player["id"]
+            nxt["lastActionKind"] = "POWER"
+            nxt["seatBubble"] = {"playerId": player["id"], "text": "🛡 Shield Blocked!", "eventId": ev_id}
+            nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} blocked with 🛡 Shield!")
+            nxt["eventCounter"] = ev_id
+            nxt["lastEvent"] = {
+                "id": ev_id,
+                "title": "🛡 SHIELD BLOCKED!",
+                "subtitle": f"{player['name']} shattered the attack!",
+                "type": "SHIELD_BLOCK",
+            }
+            return nxt
+        player["shieldActive"] = True
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": "🛡 Shield Up!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} raised a 🛡 Shield!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🛡 SHIELD ACTIVE!",
+            "subtitle": f"{player['name']} is protected from the next attack",
+            "type": "POWER_SHIELD",
+        }
+        return nxt
+
+    if power_id == "SUIT_MAGNET":
+        if suit not in SUITS:
+            return state
+        player["secretPower"] = None
+        nxt["activeSuit"] = suit
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🧲 Suit → {SUIT_SYMBOLS[suit]}", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} magnetized suit to {SUIT_NAMES[suit]}")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": f"🧲 SUIT → {SUIT_NAMES[suit].upper()} {SUIT_SYMBOLS[suit]}",
+            "subtitle": f"{player['name']} used Suit Magnet!",
+            "type": "SUIT_CHANGE",
+        }
+        return nxt
+
+    if power_id == "DOUBLE_TURN":
+        player["secretPower"] = None
+        player["extraTurns"] = player.get("extraTurns", 0) + 1
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": "⚡ Double Turn!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} activated ⚡ Double Turn!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "⚡ DOUBLE TURN!",
+            "subtitle": f"{player['name']} gets 2 turns in a row!",
+            "type": "POWER_USED",
+        }
+        return nxt
+
+    if power_id == "STACK_BOOST":
+        player["secretPower"] = None
+        nxt["pendingDrawCount"] = nxt["pendingDrawCount"] + 2
+        nxt["lastAttackActorId"] = player["id"]
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🔥 Boost +{nxt['pendingDrawCount']}!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} used 🔥 Stack Booster (+{nxt['pendingDrawCount']})")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": f"🔥 +{nxt['pendingDrawCount']} STACK BOOST!",
+            "subtitle": f"{player['name']} slapped +2 onto the stack!",
+            "type": "PICK_UP_STACK",
+        }
+        return _advance_turn(nxt, rng)
+
+    if power_id == "MIRROR_BOUNCE":
+        if nxt["pendingDrawCount"] <= 0 and nxt["pendingSkipCount"] <= 0:
+            return state
+        player["secretPower"] = None
+        attacker_id = nxt.get("lastAttackActorId")
+        attacker_idx = next(
+            (i for i, p in enumerate(nxt["players"]) if p["id"] == attacker_id and not p["isEliminated"] and not p["isSafeThisRound"] and i != player_index),
+            None,
+        )
+        if attacker_idx is None:
+            total = len(nxt["players"])
+            idx = player_index
+            for _ in range(total):
+                idx = (idx - nxt["direction"] + total) % total
+                cand = nxt["players"][idx]
+                if idx != player_index and not cand["isEliminated"] and not cand["isSafeThisRound"]:
+                    attacker_idx = idx
+                    break
+        if attacker_idx is None:
+            return state
+        nxt["currentPlayerIndex"] = attacker_idx
+        nxt["turnNumber"] += 1
+        nxt["lastAttackActorId"] = player["id"]
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        target_name = nxt["players"][attacker_idx]["name"]
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🪞 Bounced to {target_name}!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} 🪞 bounced attack back to {target_name}!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🪞 MIRROR BOUNCE!",
+            "subtitle": f"{player['name']} reflected the attack right back at {target_name}!",
+            "type": "MIRROR_BOUNCE",
+        }
+        return _maybe_drop_mystery_power(nxt, rng)
+
+    if power_id == "CARD_SWAP":
+        if not target or not target["hand"] or not player["hand"]:
+            return state
+        my_card_idx = next((i for i, c in enumerate(player["hand"]) if c["id"] == card_id), -1)
+        if my_card_idx < 0:
+            return state
+        player["secretPower"] = None
+        my_card = player["hand"].pop(my_card_idx)
+        opp_idx = rng.randrange(len(target["hand"]))
+        opp_card = target["hand"].pop(opp_idx)
+        player["hand"].append(opp_card)
+        target["hand"].append(my_card)
+        if not can_win_in_one_turn(player["hand"]):
+            player["hasKnocked"] = False
+        if not can_win_in_one_turn(target["hand"]):
+            target["hasKnocked"] = False
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🔄 Swapped with {target['name']}", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} 🔄 swapped a card with {target['name']}")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🔄 CARD SWAP!",
+            "subtitle": f"{player['name']} swapped 1 card with {target['name']}",
+            "type": "POWER_USED",
+        }
+        return nxt
+
+    if power_id == "FORCED_GIFT":
+        if not target or len(player["hand"]) < 2:
+            return state
+        my_card_idx = next((i for i, c in enumerate(player["hand"]) if c["id"] == card_id), -1)
+        if my_card_idx < 0:
+            return state
+        player["secretPower"] = None
+        gifted = player["hand"].pop(my_card_idx)
+        target["hand"].append(gifted)
+        if not can_win_in_one_turn(target["hand"]):
+            target["hasKnocked"] = False
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🎁 Gifted to {target['name']}", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} 🎁 gifted a card to {target['name']}")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🎁 FORCED GIFT!",
+            "subtitle": f"{player['name']} handed a card to {target['name']}!",
+            "type": "POWER_USED",
+        }
+        return nxt
+
+    if power_id == "HAND_SCRAMBLE":
+        if not target or not target["hand"]:
+            return state
+        player["secretPower"] = None
+        count = min(2, len(target["hand"]))
+        rng.shuffle(target["hand"])
+        returned = [target["hand"].pop() for _ in range(count)]
+        nxt["drawPile"].extend(returned)
+        rng.shuffle(nxt["drawPile"])
+        drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], count, rng)
+        target["hand"].extend(drawn)
+        nxt["drawPile"] = rem_draw
+        nxt["discardPile"] = rem_disc
+        if not can_win_in_one_turn(target["hand"]):
+            target["hasKnocked"] = False
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": player["id"], "text": f"🌪 Scrambled {target['name']}", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} 🌪 scrambled {target['name']}'s hand!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🌪 HAND SCRAMBLE!",
+            "subtitle": f"{target['name']} swapped {count} cards with the deck!",
+            "type": "POWER_USED",
+        }
+        return nxt
+
+    if power_id == "ICE_FREEZE":
+        if not target:
+            return state
+        player["secretPower"] = None
+        target["frozenTurns"] = target.get("frozenTurns", 0) + 1
+        nxt["lastActorId"] = player["id"]
+        nxt["lastActionKind"] = "POWER"
+        nxt["seatBubble"] = {"playerId": target["id"], "text": "🧊 Frozen!", "eventId": ev_id}
+        nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} 🧊 froze {target['name']}!")
+        nxt["eventCounter"] = ev_id
+        nxt["lastEvent"] = {
+            "id": ev_id,
+            "title": "🧊 ICE FREEZE!",
+            "subtitle": f"{target['name']} is frozen and will miss their next turn!",
+            "type": "POWER_FREEZE",
+        }
+        return nxt
+
+    return state
+
+
+def _advance_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
     if not active_players_in_round(state):
         return state
+    cur = state["players"][state["currentPlayerIndex"]]
+    if cur.get("extraTurns", 0) > 0 and not cur["isEliminated"] and not cur["isSafeThisRound"]:
+        cur["extraTurns"] -= 1
+        state["turnNumber"] += 1
+        return _maybe_drop_mystery_power(state, rng)
+
     total = len(state["players"])
     idx = state["currentPlayerIndex"]
-    for _ in range(total):
+    for _ in range(total * 2):
         idx = (idx + state["direction"] + total) % total
         p = state["players"][idx]
-        if not p["isEliminated"] and not p["isSafeThisRound"]:
-            state["currentPlayerIndex"] = idx
-            state["turnNumber"] += 1
-            return state
+        if p["isEliminated"] or p["isSafeThisRound"]:
+            continue
+        if p.get("frozenTurns", 0) > 0:
+            p["frozenTurns"] -= 1
+            ev_id = state["eventCounter"] + 1
+            state["eventCounter"] = ev_id
+            state["seatBubble"] = {"playerId": p["id"], "text": "🧊 Frozen! Skipped", "eventId": ev_id}
+            state["recentMoves"] = _append_move(state["recentMoves"], f"{p['name']} was frozen (skipped!)")
+            continue
+        state["currentPlayerIndex"] = idx
+        state["turnNumber"] += 1
+        if p.get("shieldActive") and (state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0):
+            p["shieldActive"] = False
+            state["pendingDrawCount"] = 0
+            state["pendingSkipCount"] = 0
+            state["lastAttackActorId"] = None
+            ev_id = state["eventCounter"] + 1
+            state["eventCounter"] = ev_id
+            state["seatBubble"] = {"playerId": p["id"], "text": "🛡 Shield Blocked!", "eventId": ev_id}
+            state["recentMoves"] = _append_move(state["recentMoves"], f"{p['name']}'s 🛡 Shield blocked the attack!")
+            state["lastEvent"] = {
+                "id": ev_id,
+                "title": "🛡 SHIELD BLOCKED!",
+                "subtitle": f"{p['name']}'s shield shattered the attack!",
+                "type": "SHIELD_BLOCK",
+            }
+        return _maybe_drop_mystery_power(state, rng)
     return state

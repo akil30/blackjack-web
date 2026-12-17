@@ -79,6 +79,11 @@ def choose_ai_action(state: dict, rng: Optional[random.Random] = None) -> dict:
     if state["awaitingSuitChoice"]:
         return {"type": "CHOOSE_SUIT", "suit": _choose_best_suit(state, hand, diff, rng)}
 
+    # Smart AI Special Power usage (humans & bots can both use secret powers!)
+    power_act = _choose_ai_power_action(state, p_idx, diff, rng)
+    if power_act is not None:
+        return power_act
+
     if state["pendingSkipCount"] > 0:
         eights = [c for c in hand if c["rank"] == "8"]
         if not eights:
@@ -310,3 +315,86 @@ def _choose_best_suit(state: dict, hand: List[dict], diff: str, rng: random.Rand
         + (30 if (use_mem and s in fresh and diff == "HARD" and next_threat) else (8 if (use_mem and s in fresh) else 0))
         - (14 if (use_mem and s in fav and diff == "HARD" and next_threat) else (5 if (use_mem and s in fav) else 0)),
     )
+
+
+def _choose_ai_power_action(state: dict, p_idx: int, diff: str, rng: random.Random) -> Optional[dict]:
+    player = state["players"][p_idx]
+    power = player.get("secretPower")
+    if not power:
+        return None
+    hand = player["hand"]
+    opps = [
+        p for p in state["players"]
+        if p["id"] != player["id"] and not p["isEliminated"] and not p["isSafeThisRound"]
+    ]
+    if not opps:
+        return None
+
+    # Sort opponents by threat (knocking / fewest cards first), avoiding teammates
+    my_team = player.get("teamId")
+    enemy_opps = [p for p in opps if my_team is None or p.get("teamId") != my_team] or opps
+    threat = min(enemy_opps, key=lambda p: (0 if p["hasKnocked"] else 1, len(p["hand"])))
+
+    if power == "MIRROR_BOUNCE":
+        if state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0:
+            return {"type": "USE_POWER"}
+        return None
+
+    if power == "SHIELD":
+        if state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0:
+            return {"type": "USE_POWER"}
+        if rng.random() < 0.55:
+            return {"type": "USE_POWER"}
+        return None
+
+    if state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0:
+        if power == "STACK_BOOST" and state["pendingDrawCount"] > 0:
+            return {"type": "USE_POWER"}
+        return None
+
+    if power == "XRAY":
+        if rng.random() < 0.7:
+            return {"type": "USE_POWER"}
+        return None
+
+    if power == "SUIT_MAGNET":
+        best_suit = _choose_best_suit(state, hand, diff, rng)
+        if best_suit != state["activeSuit"] and rng.random() < 0.75:
+            return {"type": "USE_POWER", "suit": best_suit}
+        return None
+
+    if power == "DOUBLE_TURN":
+        if len(hand) <= 4 or rng.random() < 0.6:
+            return {"type": "USE_POWER"}
+        return None
+
+    if power == "STACK_BOOST":
+        if threat["hasKnocked"] or len(threat["hand"]) <= 3 or rng.random() < 0.5:
+            return {"type": "USE_POWER"}
+        return None
+
+    if power == "ICE_FREEZE":
+        if threat["hasKnocked"] or len(threat["hand"]) <= 3 or rng.random() < 0.65:
+            return {"type": "USE_POWER", "targetPlayerId": threat["id"]}
+        return None
+
+    if power == "HAND_SCRAMBLE":
+        if threat["hasKnocked"] or len(threat["hand"]) <= 3 or rng.random() < 0.55:
+            return {"type": "USE_POWER", "targetPlayerId": threat["id"]}
+        return None
+
+    if power == "CARD_SWAP" and hand and threat["hand"]:
+        if threat["hasKnocked"] or len(threat["hand"]) <= 2 or rng.random() < 0.45:
+            non_power = [c for c in hand if c["rank"] not in ("2", "J", "A", "8")]
+            pick = rng.choice(non_power or hand)
+            return {"type": "USE_POWER", "targetPlayerId": threat["id"], "cardId": pick["id"]}
+        return None
+
+    if power == "FORCED_GIFT" and len(hand) >= 2:
+        if threat["hasKnocked"] or len(threat["hand"]) <= 3 or rng.random() < 0.6:
+            non_power = [c for c in hand if c["rank"] not in ("2", "J", "A", "8")]
+            pick = rng.choice(non_power or hand)
+            return {"type": "USE_POWER", "targetPlayerId": threat["id"], "cardId": pick["id"]}
+        return None
+
+    return None
