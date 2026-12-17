@@ -33,6 +33,11 @@
     joinCodeInput: initialRoomFromUrl,
     showRules: false,
     showReactionTray: false,
+    showPowerModal: false,
+    powerTargetId: null,
+    powerCardId: null,
+    powerSuit: null,
+    lastPowerDropIdSeen: 0,
     room: null, // latest server room_state payload
     selectedIds: [],
     knockArmed: false,
@@ -120,22 +125,42 @@
     const ctx = canvas.getContext("2d");
     canvas.width = window.innerWidth;
     canvas.height = window.innerHeight;
-    const colors = ["#FACC15", "#22C55E", "#38BDF8", "#FB7185", "#A855F7", "#FFFFFF"];
-    const pieces = Array.from({ length: 88 }, () => ({
-      x: canvas.width * (0.15 + Math.random() * 0.7),
+    const colors = ["#FACC15", "#22C55E", "#38BDF8", "#FB7185", "#A855F7", "#FFFFFF", "#F97316"];
+    const pieces = Array.from({ length: 92 }, () => ({
+      x: canvas.width * (0.12 + Math.random() * 0.76),
       y: -20 - Math.random() * 140,
-      vx: (Math.random() - 0.5) * 6,
+      vx: (Math.random() - 0.5) * 6.5,
       vy: 2.6 + Math.random() * 4.5,
       size: 6 + Math.random() * 6,
       rot: Math.random() * Math.PI * 2,
       vrot: (Math.random() - 0.5) * 0.22,
       color: colors[Math.floor(Math.random() * colors.length)],
     }));
+    // Firework spark bursts (3 staggered bursts)
+    const sparks = [];
+    const burstCenters = [
+      { cx: canvas.width * 0.28, cy: canvas.height * 0.28, delay: 80 },
+      { cx: canvas.width * 0.72, cy: canvas.height * 0.24, delay: 380 },
+      { cx: canvas.width * 0.5, cy: canvas.height * 0.2, delay: 720 },
+    ];
+    for (const b of burstCenters) {
+      const col = colors[Math.floor(Math.random() * colors.length)];
+      for (let i = 0; i < 24; i++) {
+        const ang = (Math.PI * 2 * i) / 24 + (Math.random() - 0.5) * 0.15;
+        const spd = 2.4 + Math.random() * 3.8;
+        sparks.push({
+          x: b.cx, y: b.cy,
+          vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+          delay: b.delay, life: 950 + Math.random() * 300,
+          color: i % 3 === 0 ? "#FACC15" : col,
+        });
+      }
+    }
     const start = performance.now();
     function step(now) {
       const elapsed = now - start;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const alpha = elapsed > 2100 ? Math.max(0, 1 - (elapsed - 2100) / 800) : 1;
+      const alpha = elapsed > 2300 ? Math.max(0, 1 - (elapsed - 2300) / 800) : 1;
       ctx.globalAlpha = alpha;
       for (const p of pieces) {
         p.x += p.vx;
@@ -149,11 +174,37 @@
         ctx.fillRect(-p.size / 2, -p.size / 3, p.size, p.size * 0.65);
         ctx.restore();
       }
+      for (const s of sparks) {
+        const age = elapsed - s.delay;
+        if (age < 0 || age > s.life) continue;
+        s.x += s.vx;
+        s.y += s.vy;
+        s.vy += 0.05;
+        s.vx *= 0.985;
+        ctx.globalAlpha = Math.max(0, 1 - age / s.life);
+        ctx.fillStyle = s.color;
+        ctx.beginPath();
+        ctx.arc(s.x, s.y, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.globalAlpha = 1;
-      if (elapsed < 2900) requestAnimationFrame(step);
+      if (elapsed < 3100) requestAnimationFrame(step);
       else ctx.clearRect(0, 0, canvas.width, canvas.height);
     }
     requestAnimationFrame(step);
+  }
+
+  function spawnSkipSeatBadge(targetPlayerId) {
+    const anchor = document.querySelector(`[data-seat-id="${targetPlayerId}"]`);
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const el = document.createElement("div");
+    el.className = "fx-skip-badge";
+    el.textContent = "⊘ SKIP!";
+    el.style.left = `${Math.min(window.innerWidth - 48, Math.max(48, rect.left + rect.width / 2))}px`;
+    el.style.top = `${Math.min(window.innerHeight - 60, Math.max(54, rect.top + rect.height / 2))}px`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1350);
   }
 
   function runPendingFx() {
@@ -171,19 +222,51 @@
       tableRoot.classList.remove("fx-shake-light", "fx-shake-heavy");
       void tableRoot.offsetWidth;
       tableRoot.classList.add(cls);
-      setTimeout(() => tableRoot.classList.remove(cls), 400);
+      setTimeout(() => tableRoot.classList.remove(cls), 440);
     }
     if (fx.shockwave && ringWrap) {
       const wave = document.createElement("div");
       wave.className = `fx-shockwave ${fx.shockwave}`;
       ringWrap.appendChild(wave);
-      setTimeout(() => wave.remove(), 700);
+      setTimeout(() => wave.remove(), 720);
+    }
+    if (fx.cancelSweep) {
+      const sw = document.createElement("div");
+      sw.className = "fx-cancel-sweep";
+      document.body.appendChild(sw);
+      setTimeout(() => sw.remove(), 760);
+    }
+    if (fx.suitBurst && ringWrap) {
+      const sb = document.createElement("div");
+      sb.className = "fx-suit-burst";
+      sb.textContent = SUIT_SYMBOLS[fx.suitBurst] || "";
+      sb.style.color = RED_SUITS.has(fx.suitBurst) ? "#FB7185" : "#F8FAFC";
+      ringWrap.appendChild(sb);
+      setTimeout(() => sb.remove(), 1100);
+    }
+    if (fx.comboCount && fx.comboCount >= 2) {
+      const cb = document.createElement("div");
+      cb.className = "fx-combo-burst";
+      cb.textContent = `COMBO ×${fx.comboCount}!`;
+      document.body.appendChild(cb);
+      setTimeout(() => cb.remove(), 980);
+    }
+    if (fx.skipSeatId) {
+      spawnSkipSeatBadge(fx.skipSeatId);
     }
     if (fx.reverseSpin && ringSvg) {
       ringSvg.classList.remove("fx-reverse-spin");
       void ringSvg.offsetWidth;
       ringSvg.classList.add("fx-reverse-spin");
       setTimeout(() => ringSvg.classList.remove("fx-reverse-spin"), 600);
+    }
+    if (fx.slideFrom) {
+      const discardCard = document.querySelector("#pile-discard .card");
+      if (discardCard) {
+        const cls = `slide-from-${fx.slideFrom}`;
+        discardCard.classList.add(cls);
+        setTimeout(() => discardCard.classList.remove(cls), 300);
+      }
     }
     if (fx.confetti) {
       launchConfetti();
@@ -206,6 +289,18 @@
   }
 
   function updateTimerBadge() {
+    const xrayEl = document.getElementById("xray-bar");
+    const gsX = state.room?.gameState;
+    if (xrayEl) {
+      if (gsX && gsX.isXrayActive && gsX.xrayExpiresMs) {
+        const rem = Math.max(0, Math.ceil((gsX.xrayExpiresMs - (Date.now() + state.clockOffsetMs)) / 1000));
+        xrayEl.textContent = `👁 X-RAY VISION — ${rem}s`;
+        xrayEl.style.display = "block";
+      } else {
+        xrayEl.style.display = "none";
+      }
+    }
+
     const el = document.getElementById("turn-timer");
     if (!el) return;
     const secs = getTurnSecondsLeft();
@@ -351,6 +446,14 @@
         sessionStorage.setItem("bj_last_room", data.roomCode);
 
         const gs = data.gameState;
+        if (gs && gs.lastPowerDrop && gs.lastPowerDrop.id > state.lastPowerDropIdSeen) {
+          state.lastPowerDropIdSeen = gs.lastPowerDrop.id;
+          window.soundFX.playPower();
+          const dropMsg = gs.lastPowerDrop.playerId === data.viewerId
+            ? "⚡ You received a SECRET POWER!"
+            : `⚡ ${gs.lastPowerDrop.playerName} got a secret power!`;
+          showToast(dropMsg);
+        }
         if (gs && gs.lastEvent && gs.lastEvent.id > state.lastEventIdSeen) {
           state.lastEventIdSeen = gs.lastEvent.id;
           const ev = gs.lastEvent;
@@ -360,33 +463,69 @@
             clearTimeout(popupTimer);
             popupTimer = setTimeout(() => { state.activePopup = null; render(); }, 1950);
           }
+          // Determine directional slide-in origin from lastActorId
+          let slideFrom = null;
+          if (gs.lastActionKind === "PLAY" && gs.lastActorId) {
+            const vIdx = gs.players.findIndex(p => p.id === data.viewerId);
+            const bIdx = vIdx >= 0 ? vIdx : 0;
+            const totalP = gs.players.length;
+            const aIdx = gs.players.findIndex(p => p.id === gs.lastActorId);
+            if (aIdx === bIdx) slideFrom = "bottom";
+            else if (aIdx >= 0) {
+              const rel = (aIdx - bIdx + totalP) % totalP;
+              if (totalP === 2) slideFrom = "top";
+              else if (rel === 1) slideFrom = "left";
+              else if (rel === totalP - 1) slideFrom = "right";
+              else slideFrom = "top";
+            }
+          }
           // Queue dramatic client-side FX (runs cleanly after render)
           if (state.fxEnabled) {
+            const fx = {};
+            if (slideFrom) fx.slideFrom = slideFrom;
+            if (gs.lastActionKind === "PLAY" && (gs.lastPlayCount || 0) >= 2 && ev.type !== "WIN") {
+              fx.comboCount = gs.lastPlayCount;
+              window.soundFX.playCombo();
+              if (navigator.vibrate) navigator.vibrate(22);
+            }
             if (ev.type === "PICK_UP_STACK") {
               const stack = gs.pendingDrawCount || 0;
               if (stack >= 9) {
-                pendingFx = { shake: "heavy" };
-                if (navigator.vibrate) navigator.vibrate([40, 30, 50]);
+                fx.shake = "heavy";
+                if (navigator.vibrate) navigator.vibrate([45, 30, 55]);
               } else if (stack >= 5) {
-                pendingFx = { shake: "light" };
-                if (navigator.vibrate) navigator.vibrate(28);
+                fx.shake = "light";
+                if (navigator.vibrate) navigator.vibrate(30);
               }
             } else if (ev.type === "CANCELLED") {
-              pendingFx = { shockwave: "emerald" };
+              fx.shockwave = "emerald";
+              fx.cancelSweep = true;
               if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
+            } else if (ev.type === "SHIELD_BLOCK" || ev.type === "POWER_SHIELD") {
+              fx.shockwave = "sky";
+              if (navigator.vibrate) navigator.vibrate([25, 35, 25]);
+            } else if (ev.type === "MIRROR_BOUNCE" || ev.type === "POWER_USED" || ev.type === "POWER_XRAY" || ev.type === "POWER_FREEZE") {
+              fx.shockwave = "violet";
+              if (navigator.vibrate) navigator.vibrate([20, 30, 20]);
+            } else if (ev.type === "MISS_A_GO") {
+              const targetP = gs.players[gs.currentPlayerIndex];
+              if (targetP) fx.skipSeatId = targetP.id;
             } else if (ev.type === "KNOCKING") {
-              pendingFx = { shockwave: "gold" };
+              fx.shockwave = "gold";
               if (navigator.vibrate) navigator.vibrate([30, 40, 30]);
             } else if (ev.type === "REVERSE") {
-              pendingFx = { shockwave: "violet", reverseSpin: true };
+              fx.shockwave = "violet";
+              fx.reverseSpin = true;
             } else if (ev.type === "SUIT_CHANGE") {
-              pendingFx = { shockwave: RED_SUITS.has(gs.activeSuit) ? "red-suit" : "sky" };
+              fx.shockwave = RED_SUITS.has(gs.activeSuit) ? "red-suit" : "sky";
+              fx.suitBurst = gs.activeSuit;
             } else if (ev.type === "COVER_KING") {
-              pendingFx = { shockwave: "gold" };
+              fx.shockwave = "gold";
             } else if (ev.type === "WIN") {
-              pendingFx = { confetti: true };
+              fx.confetti = true;
               if (navigator.vibrate) navigator.vibrate([40, 40, 80]);
             }
+            if (Object.keys(fx).length) pendingFx = fx;
           }
         }
 
@@ -753,6 +892,14 @@
               <div class="chip ${cfg.noAssist ? "selected" : ""}" style="flex:0 0 64px;">${cfg.noAssist ? "ON" : "OFF"}</div>
             </div>
 
+            <div class="row between" style="cursor:pointer;" id="btn-special-powers">
+              <div>
+                <div class="section-label">⚡ Special Powers Mode</div>
+                <div style="font-size:11px;color:var(--muted);">Every 5–9 turns, 1 random player gets a secret power!</div>
+              </div>
+              <div class="chip ${cfg.specialPowers ? "selected" : ""}" style="flex:0 0 64px;">${cfg.specialPowers ? "ON" : "OFF"}</div>
+            </div>
+
             <span class="section-label">Turn Timer (Miss Go on Timeout — No Pickup)</span>
             <div class="row">
               ${[[0, "OFF"], [10, "10s"], [15, "15s"], [20, "20s"], [30, "30s"]].map(([s, l]) =>
@@ -767,6 +914,7 @@
             <div style="text-align:center;color:var(--muted);font-size:13px;padding:8px 0;">
               Waiting for host to deal cards…
               ${timerSec > 0 ? `<div style="margin-top:4px;color:var(--accent);font-weight:800;">⏱ Turn Timer: ${timerSec}s</div>` : ""}
+              ${cfg.specialPowers ? `<div style="margin-top:4px;color:#FACC15;font-weight:800;">⚡ Special Powers Mode ON</div>` : ""}
             </div>
           `}
 
@@ -842,22 +990,30 @@
 
     function oppTag(p) {
       const isTurn = curPlayer.id === p.id && gs.phase === "PLAYING";
+      const isKnocking = p.hasKnocked && !p.isEliminated && !p.isSafeThisRound;
       const countText = p.isEliminated ? "OUT" : (p.isSafeThisRound ? "SAFE" : `${p.cardCount}`);
       const pts = gs.config.matchFormat === "FIRST_TO_X" ? `<span>${p.points}p</span>` : "";
       const tDot = (p.teamId !== null && p.teamId !== undefined) ? `<span class="team-dot team-${p.teamId}"></span>` : "";
+      const badges = [
+        isKnocking ? `<span class="badge knock">KNOCKING!</span>` : "",
+        p.hasSecretPower ? `<span class="badge mystery-power">⚡ ?</span>` : "",
+        p.shieldActive ? `<span class="badge shield-badge">🛡</span>` : "",
+        p.frozenTurns > 0 ? `<span class="badge frozen-badge">🧊</span>` : "",
+        p.extraTurns > 0 ? `<span class="badge host">⚡2×</span>` : "",
+      ].filter(Boolean).join(" ");
       return `
-        <div class="opp-tag ${isTurn ? "turn" : ""}">
+        <div class="opp-tag ${isTurn ? "turn" : ""} ${isKnocking && state.fxEnabled ? "knock-heartbeat" : ""}">
           ${tDot}
           <span>${escapeHtml(p.name)}</span>
           <span class="opp-count">${countText}</span>
           ${pts}
         </div>
-        ${p.hasKnocked && !p.isEliminated && !p.isSafeThisRound ? `<span class="badge knock">KNOCKING!</span>` : ""}
+        ${badges ? `<div class="row" style="gap:3px;">${badges}</div>` : ""}
         ${oppBubble(p)}
       `;
     }
 
-    const revealOthers = Boolean(gs.canSpectateCards && state.revealSpectatorCards);
+    const revealOthers = Boolean((gs.canSpectateCards && state.revealSpectatorCards) || gs.isXrayActive);
 
     function renderTopOpp(p) {
       if (revealOthers && p.hand && p.hand.length && !p.isEliminated) {
@@ -957,10 +1113,13 @@
                 <span>${SUIT_NAMES[gs.activeSuit]}</span>
               </div>
             </div>
-            <div class="you-tab ${isMyTurn ? "turn" : ""}" data-seat-id="${me.id}">
+            <div class="you-tab ${isMyTurn ? "turn" : ""} ${me.hasKnocked && state.fxEnabled ? "knock-heartbeat" : ""}" data-seat-id="${me.id}">
               ${(me.teamId !== null && me.teamId !== undefined) ? `<span class="team-dot team-${me.teamId}"></span>` : ""}
               <span>${escapeHtml(me.name.toUpperCase())}</span>
               <span>${me.cardCount}</span>
+              ${me.shieldActive ? `<span>🛡</span>` : ""}
+              ${me.frozenTurns > 0 ? `<span>🧊</span>` : ""}
+              ${me.extraTurns > 0 ? `<span>⚡2×</span>` : ""}
             </div>
             <span id="turn-timer" class="timer-pill ${secsLeft !== null && secsLeft <= 3 ? "urgent" : secsLeft !== null && secsLeft <= 5 ? "warn" : ""}" style="margin-top:6px;display:${secsLeft !== null ? "inline-flex" : "none"};">${secsLeft !== null ? escapeHtml(formatTimerLabel(secsLeft)) : ""}</span>
           </div>
@@ -969,7 +1128,10 @@
         </div>
 
         <div class="table-bottom-band">
-          ${promptHtml}
+          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:center;">
+            ${promptHtml}
+            ${me.secretPower ? `<button class="power-btn" id="btn-open-power">⚡ ${escapeHtml(me.secretPower.icon)} ${escapeHtml(me.secretPower.name)}</button>` : ""}
+          </div>
           <div class="action-bar">
             <button class="btn btn-success" id="btn-play" ${(!isMyTurn || !selectedCards.length) ? "disabled" : ""}>PLAY${selectedCards.length > 1 ? ` (${selectedCards.length})` : ""}</button>
             <button class="btn btn-knock ${(me.hasKnocked || state.knockArmed) ? "active" : ""}" id="btn-knock" ${(!canPressKnock || me.hasKnocked) ? "disabled" : ""}>
@@ -1021,9 +1183,85 @@
           </div>
         ` : ""}
 
+        <div id="xray-bar" class="xray-bar" style="display:${gs.isXrayActive ? "block" : "none"};">👁 X-RAY VISION</div>
         ${state.activePopup ? renderPopupHTML(state.activePopup) : ""}
+        ${(state.showPowerModal && me.secretPower && gs.phase === "PLAYING") ? renderPowerModalHTML(gs, me, isMyTurn) : ""}
         ${(gs.awaitingSuitChoice && gs.currentPlayerIndex === bottomIdx && gs.phase === "PLAYING") ? renderSuitPickerHTML() : ""}
         ${(gs.phase === "ROUND_OVER" || gs.phase === "MATCH_OVER") ? renderEndModalHTML(room, gs) : ""}
+      </div>
+    `;
+  }
+
+  function renderPowerModalHTML(gs, me, isMyTurn) {
+    const pw = me.secretPower;
+    const opps = gs.players.filter(p => p.id !== me.id && !p.isEliminated && !p.isSafeThisRound);
+    const needTarget = pw.needsTargetPlayer;
+    const needCard = pw.needsCard;
+    const needSuit = pw.needsSuit;
+
+    let blockedReason = "";
+    if (!isMyTurn) blockedReason = "Wait for your turn to activate this power.";
+    else if (pw.id === "MIRROR_BOUNCE" && gs.pendingDrawCount <= 0 && gs.pendingSkipCount <= 0) {
+      blockedReason = "Ready! Activate when a +2, +5, or 8 Skip is aimed at you.";
+    } else if (pw.id === "FORCED_GIFT" && me.hand.length < 2) {
+      blockedReason = "You can't use Forced Gift on your last card!";
+    }
+
+    const ready = !blockedReason
+      && (!needTarget || Boolean(state.powerTargetId))
+      && (!needCard || Boolean(state.powerCardId))
+      && (!needSuit || Boolean(state.powerSuit));
+
+    return `
+      <div class="modal-backdrop" id="power-backdrop">
+        <div class="modal-card">
+          <div style="font-size:34px;line-height:1;">${escapeHtml(pw.icon)}</div>
+          <div style="font-size:19px;font-weight:900;color:var(--accent);text-align:center;">${escapeHtml(pw.name)}</div>
+          <div style="font-size:13px;line-height:1.45;text-align:center;color:var(--text);background:rgba(255,255,255,0.08);border-radius:12px;padding:10px 12px;width:100%;">
+            ${escapeHtml(pw.desc)}
+          </div>
+
+          ${needTarget ? `
+            <div class="section-label" style="align-self:flex-start;">Choose Target Player</div>
+            <div style="width:100%;display:flex;flex-direction:column;gap:6px;">
+              ${opps.map(o => `
+                <button class="power-target-btn ${state.powerTargetId === o.id ? "selected" : ""}" data-pw-target="${o.id}">
+                  <span>${escapeHtml(o.name)} ${o.hasKnocked ? "🔔" : ""}</span>
+                  <span class="badge">${o.cardCount} cards</span>
+                </button>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${needCard ? `
+            <div class="section-label" style="align-self:flex-start;">Choose 1 Card From Your Hand</div>
+            <div class="row wrap" style="justify-content:center;gap:6px;">
+              ${me.hand.map(c => `
+                <button class="compact-chip power-card-pick ${RED_SUITS.has(c.suit) ? "red" : "black"} ${state.powerCardId === c.id ? "selected" : ""}" data-pw-card="${c.id}">
+                  ${c.rank}${SUIT_SYMBOLS[c.suit]}
+                </button>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${needSuit ? `
+            <div class="section-label" style="align-self:flex-start;">Choose New Suit</div>
+            <div class="row" style="gap:10px;">
+              ${["SPADES", "CLUBS", "HEARTS", "DIAMONDS"].map(s => `
+                <button class="suit-choice-btn" data-pw-suit="${s}" style="width:54px;height:54px;font-size:28px;color:${RED_SUITS.has(s) ? "#D62828" : "#141821"};${state.powerSuit === s ? "outline:3px solid #FACC15;transform:scale(1.08);" : ""}">
+                  ${SUIT_SYMBOLS[s]}
+                </button>
+              `).join("")}
+            </div>
+          ` : ""}
+
+          ${blockedReason ? `<div style="font-size:12px;color:#FDE047;font-weight:700;text-align:center;">${escapeHtml(blockedReason)}</div>` : ""}
+
+          <div class="row" style="width:100%;margin-top:4px;">
+            <button class="btn btn-ghost" style="flex:1;" id="btn-close-power">CLOSE</button>
+            <button class="btn btn-primary" style="flex:1;" id="btn-activate-power" ${ready ? "" : "disabled"}>⚡ ACTIVATE</button>
+          </div>
+        </div>
       </div>
     `;
   }
@@ -1034,6 +1272,8 @@
       CANCELLED: "#16A34A", SAFE: "#16A34A", MISS_A_GO: "#D97706",
       REVERSE: "#7C3AED", COVER_KING: "#1D4ED8", SUIT_CHANGE: "#0F172A",
       KNOCKING: "#FACC15", WIN: "#FACC15",
+      POWER_USED: "#7C3AED", POWER_XRAY: "#0284C7", POWER_SHIELD: "#0284C7",
+      SHIELD_BLOCK: "#0284C7", POWER_FREEZE: "#0891B2", MIRROR_BOUNCE: "#9333EA",
     };
     const bg = colors[ev.type] || "#1E293B";
     const fg = (ev.type === "KNOCKING" || ev.type === "WIN") ? "#0F172A" : "#FFFFFF";
@@ -1078,7 +1318,7 @@
     return `
       <div class="modal-backdrop">
         <div class="modal-card">
-          <div style="font-size:22px;font-weight:900;color:var(--accent);text-align:center;">${escapeHtml(title)}</div>
+          <div class="${isMatchOver && state.fxEnabled ? "winner-glow-title" : ""}" style="${isMatchOver && state.fxEnabled ? "" : "font-size:22px;font-weight:900;color:var(--accent);text-align:center;"}">${escapeHtml(title)}</div>
 
           ${awards.length ? `
             <div class="section-label">Match Awards</div>
@@ -1280,6 +1520,9 @@
     byId("btn-no-assist")?.addEventListener("click", () =>
       send({ type: "update_config", config: { noAssist: !state.room.config.noAssist } })
     );
+    byId("btn-special-powers")?.addEventListener("click", () =>
+      send({ type: "update_config", config: { specialPowers: !state.room.config.specialPowers } })
+    );
     byId("btn-team-mode")?.addEventListener("click", () =>
       send({ type: "update_config", config: { teamMode: !state.room.config.teamMode } })
     );
@@ -1366,6 +1609,37 @@
     document.querySelectorAll("[data-pick-suit]").forEach(el =>
       el.addEventListener("click", () => send({ type: "choose_suit", suit: el.dataset.pickSuit }))
     );
+
+    byId("btn-open-power")?.addEventListener("click", () => {
+      state.showPowerModal = true;
+      state.powerTargetId = null;
+      state.powerCardId = null;
+      state.powerSuit = null;
+      render();
+    });
+    byId("btn-close-power")?.addEventListener("click", () => {
+      state.showPowerModal = false;
+      render();
+    });
+    document.querySelectorAll("[data-pw-target]").forEach(el =>
+      el.addEventListener("click", () => { state.powerTargetId = el.dataset.pwTarget; render(); })
+    );
+    document.querySelectorAll("[data-pw-card]").forEach(el =>
+      el.addEventListener("click", () => { state.powerCardId = el.dataset.pwCard; render(); })
+    );
+    document.querySelectorAll("[data-pw-suit]").forEach(el =>
+      el.addEventListener("click", () => { state.powerSuit = el.dataset.pwSuit; render(); })
+    );
+    byId("btn-activate-power")?.addEventListener("click", () => {
+      state.showPowerModal = false;
+      sendTurnAction({
+        type: "use_power",
+        targetPlayerId: state.powerTargetId,
+        cardId: state.powerCardId,
+        suit: state.powerSuit,
+      });
+      render();
+    });
 
     byId("btn-next-round")?.addEventListener("click", () => send({ type: "next_round" }));
     byId("btn-play-again")?.addEventListener("click", () => send({ type: "start_game" }));

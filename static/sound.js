@@ -71,6 +71,28 @@ class SoundFX {
     this._tone(660, 0.08, "sine", 0.1, 0.04);
   }
 
+  playCombo() {
+    this._tone(240, 0.1, "triangle", 0.18, 0);
+    this._tone(520, 0.12, "triangle", 0.14, 0.04);
+    this._tone(780, 0.14, "sine", 0.12, 0.08);
+  }
+
+  playPower() {
+    this._tone(440, 0.12, "sine", 0.13, 0);
+    this._tone(659.25, 0.14, "triangle", 0.14, 0.07);
+    this._tone(987.77, 0.22, "sine", 0.15, 0.14);
+  }
+
+  playShield() {
+    this._tone(360, 0.14, "triangle", 0.17, 0);
+    this._tone(720, 0.18, "sine", 0.15, 0.05);
+  }
+
+  playFreeze() {
+    this._tone(1046.5, 0.12, "sine", 0.12, 0);
+    this._tone(1318.5, 0.16, "triangle", 0.11, 0.06);
+  }
+
   playCancel() {
     this._tone(523.25, 0.2, "sine", 0.14, 0);
     this._tone(659.25, 0.2, "sine", 0.14, 0.06);
@@ -114,6 +136,12 @@ class SoundFX {
       case "KNOCKING_PENALTY":
       case "WRONG_CARD_PENALTY": this.playPenalty(); break;
       case "WIN": this.playWin(); break;
+      case "SHIELD_BLOCK":
+      case "POWER_SHIELD": this.playShield(); break;
+      case "POWER_FREEZE": this.playFreeze(); break;
+      case "POWER_USED":
+      case "POWER_XRAY":
+      case "MIRROR_BOUNCE": this.playPower(); break;
       default: this.playFlick(); break;
     }
   }
