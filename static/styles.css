@@ -1313,3 +1313,96 @@ body.big-cards .hand-wrap { height: 158px; }
   font-size: 12px;
   font-weight: 700;
 }
+
+/* Eight-seat table and room controls */
+.badge.team-3,.team-dot.team-3 {background:#ffda38;color:#121212}
+.room-menu {z-index:10000}
+.room-menu .modal-card {align-items:stretch;justify-content:flex-start}
+.room-menu .seat-item {flex-shrink:0}
+.remove {background:#7f1d1d;color:white}
+.turn-strip {align-self:center;display:flex;flex-direction:column;align-items:center;margin:8px 0;gap:3px;z-index:3}
+.turn-strip strong {font-size:clamp(15px,2.1vw,20px);font-weight:900;color:#281701;background:#ffd362;border-radius:12px;padding:6px 20px;border:2px solid #fff1bd;letter-spacing:.04em;box-shadow:0 3px 12px #0004}
+.turn-strip.mine strong {background:#08764c;color:white;border-color:#93ffbc}
+.turn-strip span,.watch-info,.watch-hand {font-size:13px;font-weight:800;color:#fff;background:#111b2ce8;border-radius:12px;padding:3px 12px}
+.watch-hand {max-width:90vw;max-height:72px;overflow:auto}
+.watch-mode .action-bar,.watch-mode .hand-wrap {display:none}
+.opp-tag.turn,.you-tab.turn {outline:2px solid #ffe087;box-shadow:0 0 16px #ffd050a6}
+.opp-tag.turn:before {content:"▸";font-weight:900}
+.center-ring-col .suit-pill {position:static;transform:none;background:#10151d;border:2px solid #fff;color:white;font-size:16px;font-weight:900;gap:7px;letter-spacing:.04em;line-height:1;padding:4px 14px;border-radius:12px;box-shadow:0 3px 8px #0005;margin:-10px 0 7px}
+.center-ring-col .suit-pill.red-suit {background:#aa142c}
+.suit-pill b {font-size:30px}
+.center-ring-col .you-tab {margin:0;max-width:52vw;overflow:hidden}
+.large-table .side-slot {flex-direction:column;gap:clamp(18px,6vh,78px)}
+.side-slot .side-seat {max-width:100%}
+.opp-seat .row {flex-wrap:wrap;justify-content:center}
+.opp-tag,.opp-seat,.side-seat,.seat-name {min-width:0}
+.seat-name {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.opp-count,.team-dot {flex-shrink:0}
+.top-opponents {max-width:100%;width:100%}
+.top-opponents>.opp-seat {max-width:31%}
+.opp-seat>.row.wrap,.side-seat>div:not(.opp-seat,.opp-cards-v) {max-height:85px;overflow-y:auto}
+@media(max-width:700px){
+ .side-slot {max-width:23vw}
+ .side-seat {flex-direction:column;gap:3px}
+ .side-seat .opp-cards-v {display:none}
+ .side-seat>div:not(.opp-seat) {flex-direction:row!important;flex-wrap:wrap;max-height:62px}
+ .opp-tag {font-size:10px;gap:3px;padding:4px;max-width:29vw}
+ .side-slot .opp-tag {max-width:22vw;flex-wrap:wrap;justify-content:center}
+ .side-slot .seat-name {max-width:19vw}
+ .opp-seat .badge {font-size:9px;padding:2px 4px}
+ .top-opponents {gap:6px}
+ .corner-left .pill-btn {font-size:10px;padding:7px}
+ .corner-right {gap:3px}
+ .corner-right .circle-btn {width:29px;height:29px}
+ .center-ring-col .suit-pill {font-size:15px;padding:3px 8px}
+ .table-bottom-band .action-bar {flex-wrap:wrap;justify-content:center;gap:4px}
+}
+@media(max-height:700px){
+ .turn-strip {margin:4px 0;gap:2px}
+ .turn-strip strong {font-size:14px;padding:3px 10px}
+ .turn-strip span {font-size:11px}
+ .center-ring-wrap {height:min(148px,43vw);width:min(148px,43vw)}
+ .center-ring-col .suit-pill {margin:-5px 0 3px;font-size:14px;padding:2px 9px}
+ .suit-pill b {font-size:24px}
+ .opp-cards-h {display:none}
+ .table-root {overflow-y:auto}
+ .table-middle-band {min-height:205px}
+ .table-top-band {min-height:62px}
+}
+@media(orientation:landscape) and (max-height:540px){
+ .table-root {padding:3px 6px}
+ .table-top-band {min-height:34px}
+ .top-opponents {max-width:44%;gap:5px}
+ .opp-tag {max-width:14vw;font-size:10px;gap:2px;padding:3px}
+ .side-seat .opp-cards-v {display:none}
+ .turn-strip {flex-direction:row;gap:6px;margin:2px 0}
+ .turn-strip strong {font-size:13px}
+ .center-ring-col {flex-direction:row;gap:7px}
+ .center-ring-wrap {width:112px;height:112px}
+ .center-ring-col .you-tab {max-width:19vw;order:-1}
+ .center-ring-col .suit-pill {font-size:12px;margin:0;padding:4px}
+ .table-middle-band {min-height:112px}
+ .table-bottom-band {gap:2px}
+ .side-slot {max-width:18vw}
+ .large-table .side-slot {gap:12px}
+ .corner-right .circle-btn {width:26px;height:26px}
+ .corner-left .pill-btn {font-size:10px;padding:6px}
+}
+
+
+
+@media (max-width: 450px) {
+ .table-bottom-band .action-bar .btn {padding:9px 7px;font-size:11px}
+ .table-bottom-band .action-bar #btn-react-toggle {padding:8px!important}
+ .top-opponents .opp-cards-h .mini-back:not(:first-child) {margin-left:-18px}
+ .table-top-band .corner-right {right:0}
+ .side-slot .seat-bubble {max-width:22vw;white-space:normal;overflow-wrap:anywhere}
+}
+@media (max-width: 359px) {
+ .table-top-band .corner-right .circle-btn {width:26px;height:26px}
+ .corner-left .pill-btn {font-size:9px;padding:6px}
+}
+@media (prefers-reduced-motion:no-preference) {
+ .turn-strip.mine strong {animation:turnPulse 1.7s ease-in-out infinite alternate}
+ @keyframes turnPulse {to{box-shadow:0 0 14px #56ffb090}}
+}

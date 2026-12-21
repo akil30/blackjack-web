@@ -1,8 +1,8 @@
 (() => {
   const SUIT_SYMBOLS = { SPADES: "♠", CLUBS: "♣", HEARTS: "♥", DIAMONDS: "♦" };
   const SUIT_NAMES = { SPADES: "Spades", CLUBS: "Clubs", HEARTS: "Hearts", DIAMONDS: "Diamonds" };
-  const TEAM_LABELS = { 0: "BLUE", 1: "RED", 2: "GREEN" };
-  const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green" };
+  const TEAM_LABELS = { 0: "BLUE", 1: "RED", 2: "GREEN", 3: "YELLOW" };
+  const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow" };
   const RED_SUITS = new Set(["HEARTS", "DIAMONDS"]);
   const BLACK_SUITS = new Set(["SPADES", "CLUBS"]);
   const REACTION_EMOJIS = ["😱", "🔥", "😂", "💀", "👏", "👀"];
@@ -21,6 +21,11 @@
     localStorage.setItem("bj_player_id", playerId);
   }
 
+  let token = localStorage.getItem("bj_token");
+  if (!token) {
+    token = Array.from(crypto.getRandomValues(new Uint8Array(24)), b => b.toString(16).padStart(2,"0")).join("");
+    localStorage.setItem("bj_token", token);
+  }
   const urlParams = new URLSearchParams(window.location.search);
   const initialRoomFromUrl = (urlParams.get("room") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6);
 
@@ -416,17 +421,24 @@
       startHeartbeat(ws);
       if (onOpenCallback) onOpenCallback();
       else if (state.lastRoomCode) {
-        send({ type: "join_room", roomCode: state.lastRoomCode, playerId, name: state.playerName || "Player" });
+        send({ type: "join_room", roomCode: state.lastRoomCode, watch: sessionStorage.getItem("bj_watch")==="1", playerId, name: state.playerName || "Player" });
       }
     };
 
     ws.onmessage = (ev) => {
+      if (state.ws !== ws) return;
       const data = JSON.parse(ev.data);
+      if (data.type === "removed") {
+        resetRoom();
+        if (data.kicked) showToast("The host removed you from this room.");
+        return;
+      }
       if (data.type === "pong") {
         clearTimeout(pongTimeout);
         return;
       }
       if (data.type === "error") {
+        if (state.lastRoomCode && !state.room) resetRoom();
         showToast(data.message);
         return;
       }
@@ -437,6 +449,11 @@
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
+        sessionStorage.setItem("bj_watch", data.watching ? "1" : "0");
+        if (prevRoom && data.hostId && prevRoom.hostId !== data.hostId) {
+          const host = data.seats.find(p => p.id === data.hostId);
+          if (host) showToast(host.name + " is now the host");
+        }
         if (data.serverNowMs) {
           state.clockOffsetMs = data.serverNowMs - Date.now();
         }
@@ -474,8 +491,8 @@
             else if (aIdx >= 0) {
               const rel = (aIdx - bIdx + totalP) % totalP;
               if (totalP === 2) slideFrom = "top";
-              else if (rel === 1) slideFrom = "left";
-              else if (rel === totalP - 1) slideFrom = "right";
+              else if (rel === 1 || (totalP >= 7 && rel === 2)) slideFrom = "left";
+              else if (rel === totalP - 1 || (totalP === 8 && rel === 6)) slideFrom = "right";
               else slideFrom = "top";
             }
           }
@@ -592,7 +609,24 @@
     }
   });
 
+  function resetRoom() {
+    state.room = null;
+    state.lastRoomCode = "";
+    state.showRoom = state.showPowerModal = state.showRecent = false;
+    state.selectedIds = [];
+    state.lastPowerDropIdSeen = 0;
+    state.activePopup = null;
+    sessionStorage.removeItem("bj_last_room");
+    sessionStorage.removeItem("bj_watch");
+    clearTimeout(state.reconnectTimer);
+    stopHeartbeat();
+    state.ws?.close(1000,"Leaving room");
+    state.ws = null;
+    render();
+  }
+
   function send(payload) {
+    if (["create_room","join_room"].includes(payload.type)) payload.token = token;
     window.soundFX.unlock();
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify(payload));
@@ -602,7 +636,7 @@
   }
 
   // Auto-reconnect if page refreshed mid-room
-  if (state.lastRoomCode && !initialRoomFromUrl) {
+  if (state.lastRoomCode && (!initialRoomFromUrl || state.lastRoomCode === initialRoomFromUrl)) {
     connectWS();
   }
 
@@ -748,6 +782,7 @@
             <input class="text-input" id="input-code" maxlength="6" placeholder="ROOM CODE" style="text-transform:uppercase;letter-spacing:3px;text-align:center;" value="${escapeHtml(state.joinCodeInput)}" />
             <button class="btn btn-success" id="btn-join" style="min-width:105px;">JOIN</button>
           </div>
+          <button class="btn btn-ghost btn-full" id="btn-watch">WATCH GAME</button>
         </div>
       </div>
     `;
@@ -774,6 +809,11 @@
         </div>
 
         <div class="panel">
+          <div class="row between">
+            <button class="pill-btn" id="room-menu">Room · ${room.watchers.length} watching</button>
+            ${room.watching ? `<button class="btn btn-success" id="take-seat" ${room.seats.length>=8?"disabled":""}>Take seat</button>` : ""}
+            ${isHost ? `<button class="pill-btn" id="privacy">Spectators · ${cfg.openHands?"Open hands":"Hidden hands"}</button>` : ""}
+          </div>
           <span class="section-label">Share This Room</span>
           <div class="room-code-box">
             <div>
@@ -784,11 +824,11 @@
           </div>
 
           <div class="row between">
-            <span class="section-label">Players (${room.seats.length} / 6)</span>
+            <span class="section-label">Players (${room.seats.length} / 8)</span>
             ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 6).map((row, idx) => `
+              ${leaderboard.slice(0, 8).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -799,7 +839,7 @@
 
           ${isHost ? `
               <div class="row">
-                <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 6 ? "disabled" : ""}>+ AI Bot</button>
+                <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 8 ? "disabled" : ""}>+ AI Bot</button>
                 <button class="pill-btn" id="btn-rem-bot">- Bot</button>
               </div>
             ` : ""}
@@ -807,8 +847,8 @@
 
           <div style="display:flex;flex-direction:column;gap:6px;">
             ${room.seats.map((s, idx) => {
-              const showTeam = cfg.teamMode && cfg.matchFormat !== "KNOCKOUT" && (room.seats.length === 4 || room.seats.length === 6);
-              const tId = showTeam ? (idx % (room.seats.length === 6 ? 3 : 2)) : null;
+              const showTeam = cfg.teamMode && cfg.matchFormat !== "KNOCKOUT" && [4,6,8].includes(room.seats.length);
+              const tId = showTeam ? (idx % (room.seats.length === 8 ? 8 / cfg.teamSize : room.seats.length === 6 ? 3 : 2)) : null;
               return `
                 <div class="seat-item">
                   <span>${escapeHtml(s.name)} ${s.id === room.viewerId ? "(You)" : ""}</span>
@@ -825,7 +865,7 @@
           ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 6).map((row, idx) => `
+              ${leaderboard.slice(0, 8).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -849,14 +889,18 @@
             ${cfg.matchFormat !== "KNOCKOUT" ? `
               <div class="row between" style="cursor:pointer;" id="btn-team-mode">
                 <div>
-                  <div class="section-label">Team Mode (2v2 / 2v2v2)</div>
+                  <div class="section-label">Team Mode</div>
                   <div style="font-size:11px;color:var(--muted);">
-                    ${room.seats.length === 4 ? "4 players → 2v2 (Blue vs Red)" : room.seats.length === 6 ? "6 players → 2v2v2 (Blue vs Red vs Green)" : "Add 4 or 6 players to activate teams"}
+                    ${room.seats.length === 4 ? "4 players → 2v2 (Blue vs Red)" : room.seats.length === 6 ? "6 players → 2v2v2 (Blue vs Red vs Green)" : room.seats.length === 8 ? "8 players · Choose a team format" : "Teams available for 4, 6 or 8 players"}
                   </div>
                 </div>
                 <div class="chip ${cfg.teamMode ? "selected" : ""}" style="flex:0 0 64px;">${cfg.teamMode ? "ON" : "OFF"}</div>
               </div>
-              ${cfg.teamMode && (room.seats.length === 4 || room.seats.length === 6) ? `
+              ${cfg.teamMode && room.seats.length === 8 ? `<div class="row">
+                <button class="chip ${cfg.teamSize===2?"selected":""}" data-size="2">2v2v2v2</button>
+                <button class="chip ${cfg.teamSize===4?"selected":""}" data-size="4">4v4</button>
+              </div>` : ""}
+              ${cfg.teamMode && [4,6,8].includes(room.seats.length) ? `
                 <button class="pill-btn" id="btn-shuffle-teams" style="align-self:flex-start;">🔀 Shuffle Teams</button>
               ` : ""}
             ` : ""}
@@ -939,7 +983,8 @@
     const gs = room.gameState;
     const viewerIdx = gs.players.findIndex(p => p.id === room.viewerId);
     const bottomIdx = viewerIdx >= 0 ? viewerIdx : 0;
-    const me = gs.players[bottomIdx];
+    const bottom = gs.players[bottomIdx];
+    const me = room.watching ? {...bottom, hand:[], secretPower:null} : bottom;
     const total = gs.players.length;
     const clockwiseOpps = [];
     for (let off = 1; off < total; off++) {
@@ -955,8 +1000,13 @@
       topOpps = clockwiseOpps.slice(1, -1);
     }
 
+    const leftSeats = leftOpp ? [leftOpp] : [], rightSeats = rightOpp ? [rightOpp] : [];
+    if (total >= 7) leftSeats.unshift(topOpps.shift());
+    if (total === 8) rightSeats.unshift(topOpps.pop());
     const curPlayer = gs.players[gs.currentPlayerIndex];
-    const isMyTurn = gs.phase === "PLAYING" && gs.currentPlayerIndex === bottomIdx && !gs.awaitingSuitChoice;
+    const next = gs.players[gs.nextPlayerIndex];
+    const mine = curPlayer.id === room.viewerId;
+    const isMyTurn = mine && gs.phase === "PLAYING" && !gs.awaitingSuitChoice;
     const noAssist = gs.config.noAssist;
     const playableSet = new Set(gs.playableFirstCardIds || []);
     const selectedCards = state.selectedIds.map(id => me.hand.find(c => c.id === id)).filter(Boolean);
@@ -1004,7 +1054,7 @@
       return `
         <div class="opp-tag ${isTurn ? "turn" : ""} ${isKnocking && state.fxEnabled ? "knock-heartbeat" : ""}">
           ${tDot}
-          <span>${escapeHtml(p.name)}</span>
+          <span class="seat-name">${escapeHtml(p.name)}</span>
           <span class="opp-count">${countText}</span>
           ${pts}
         </div>
@@ -1013,7 +1063,7 @@
       `;
     }
 
-    const revealOthers = Boolean((gs.canSpectateCards && state.revealSpectatorCards) || gs.isXrayActive);
+    const revealOthers = Boolean((room.watching && room.config.openHands) || (gs.canSpectateCards && state.revealSpectatorCards) || gs.isXrayActive);
 
     function renderTopOpp(p) {
       if (revealOthers && p.hand && p.hand.length && !p.isEliminated) {
@@ -1038,7 +1088,7 @@
 
     function renderSideOpp(p, isLeft) {
       if (revealOthers && p.hand && p.hand.length && !p.isEliminated) {
-        const chips = p.hand.slice(0, 8).map(c =>
+        const chips = p.hand.map(c =>
           `<span class="compact-chip ${RED_SUITS.has(c.suit) ? "red" : "black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</span>`
         ).join("");
         const stack = `<div style="display:flex;flex-direction:column;gap:3px;">${chips}</div>`;
@@ -1046,7 +1096,7 @@
         return `<div class="side-seat" data-seat-id="${p.id}">${isLeft ? stack + meta : meta + stack}</div>`;
       }
       const cnt = p.isEliminated ? 0 : Math.min(p.cardCount, 7);
-      const stack = `<div class="opp-cards-v" style="margin-${isLeft ? "left" : "right"}:-18px;">${"<div class='mini-back-v'></div>".repeat(cnt)}</div>`;
+      const stack = `<div class="opp-cards-v" >${"<div class='mini-back-v'></div>".repeat(cnt)}</div>`;
       const meta = `<div class="opp-seat" style="align-items:${isLeft ? "flex-start" : "flex-end"};">${oppTag(p)}</div>`;
       return `<div class="side-seat" data-seat-id="${p.id}">${isLeft ? stack + meta : meta + stack}</div>`;
     }
@@ -1058,8 +1108,6 @@
       promptHtml = `<div class="prompt-pill danger">${escapeHtml(curPlayer.name)}: +${gs.pendingDrawCount} Stack — 2/Black Jack, Red Jack, or Take</div>`;
     } else if (gs.mustCoverKingSuit) {
       promptHtml = `<div class="prompt-pill info">${escapeHtml(curPlayer.name)}: Cover King with ${SUIT_NAMES[gs.mustCoverKingSuit]} ${SUIT_SYMBOLS[gs.mustCoverKingSuit]} or Draw</div>`;
-    } else if (!isMyTurn && gs.phase === "PLAYING") {
-      promptHtml = `<div class="prompt-pill">${escapeHtml(curPlayer.name)}'s turn…</div>`;
     }
 
     const drawBtnLabel = gs.pendingSkipCount > 0
@@ -1077,11 +1125,10 @@
     const secsLeft = getTurnSecondsLeft();
 
     return `
-      <div class="table-root">
+      <div class="table-root ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
         <div class="table-top-band">
           <div class="corner-left">
-            <button class="circle-btn light" id="btn-back-lobby">←</button>
-            <span class="pill-btn" style="padding:5px 10px;font-size:11px;">${fmtTag}</span>
+            <button class="pill-btn" id="room-menu">☰ ${fmtTag} · ${room.watchers.length} watching</button>
           </div>
           <div class="top-opponents">${topOpps.map(renderTopOpp).join("")}</div>
           <div class="corner-right">
@@ -1093,8 +1140,12 @@
           </div>
         </div>
 
+        <div class="turn-strip ${mine?"mine":""}" aria-live="polite">
+          <strong>${mine?"YOUR TURN":escapeHtml(curPlayer.name.toUpperCase())+"’S TURN"}</strong>
+          ${next ? `<span>${gs.direction===1?"↻":"↺"} Next · ${next.id===room.viewerId?"You":escapeHtml(next.name)}</span>` : ""}
+        </div>
         <div class="table-middle-band">
-          <div class="side-slot left">${leftOpp ? renderSideOpp(leftOpp, true) : ""}</div>
+          <div class="side-slot left">${leftSeats.map(p=>renderSideOpp(p,true)).join("")}</div>
 
           <div class="center-ring-col">
             <div class="center-ring-wrap ${tensionCls}">
@@ -1108,12 +1159,12 @@
                   ${gs.discardTop ? renderCardHTML(gs.discardTop, { pile: true, style: "transform:rotate(8deg);" }) : ""}
                 </div>
               </div>
-              <div class="suit-pill">
-                <span style="color:${RED_SUITS.has(gs.activeSuit) ? "#FF5252" : "#FFF"};font-size:14px;">${SUIT_SYMBOLS[gs.activeSuit]}</span>
-                <span>${SUIT_NAMES[gs.activeSuit]}</span>
-              </div>
             </div>
-            <div class="you-tab ${isMyTurn ? "turn" : ""} ${me.hasKnocked && state.fxEnabled ? "knock-heartbeat" : ""}" data-seat-id="${me.id}">
+            <div class="suit-pill ${RED_SUITS.has(gs.activeSuit)?"red-suit":""}">
+              ${gs.awaitingSuitChoice ? "Picking suit…" : `<b>${SUIT_SYMBOLS[gs.activeSuit]}</b> ${SUIT_NAMES[gs.activeSuit].toUpperCase()}`}
+            </div>
+
+            <div class="you-tab ${mine || (room.watching && bottomIdx===gs.currentPlayerIndex) ? "turn" : ""} ${me.hasKnocked && state.fxEnabled ? "knock-heartbeat" : ""}" data-seat-id="${me.id}">
               ${(me.teamId !== null && me.teamId !== undefined) ? `<span class="team-dot team-${me.teamId}"></span>` : ""}
               <span>${escapeHtml(me.name.toUpperCase())}</span>
               <span>${me.cardCount}</span>
@@ -1124,11 +1175,13 @@
             <span id="turn-timer" class="timer-pill ${secsLeft !== null && secsLeft <= 3 ? "urgent" : secsLeft !== null && secsLeft <= 5 ? "warn" : ""}" style="margin-top:6px;display:${secsLeft !== null ? "inline-flex" : "none"};">${secsLeft !== null ? escapeHtml(formatTimerLabel(secsLeft)) : ""}</span>
           </div>
 
-          <div class="side-slot right">${rightOpp ? renderSideOpp(rightOpp, false) : ""}</div>
+          <div class="side-slot right">${rightSeats.map(p=>renderSideOpp(p,false)).join("")}</div>
         </div>
 
         <div class="table-bottom-band">
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:center;">
+            ${room.watching ? `<div class="watch-info">Watching · ${room.config.openHands ? "Open hands" : "Hidden hands"}</div>` : ""}
+            ${room.watching && room.config.openHands ? `<div class="watch-hand">${bottom.hand.map(c=>escapeHtml(c.rank)+SUIT_SYMBOLS[c.suit]).join(" ")}</div>` : ""}
             ${promptHtml}
             ${me.secretPower ? `<button class="power-btn" id="btn-open-power">⚡ ${escapeHtml(me.secretPower.icon)} ${escapeHtml(me.secretPower.name)}</button>` : ""}
           </div>
@@ -1186,7 +1239,7 @@
         <div id="xray-bar" class="xray-bar" style="display:${gs.isXrayActive ? "block" : "none"};">👁 X-RAY VISION</div>
         ${state.activePopup ? renderPopupHTML(state.activePopup) : ""}
         ${(state.showPowerModal && me.secretPower && gs.phase === "PLAYING") ? renderPowerModalHTML(gs, me, isMyTurn) : ""}
-        ${(gs.awaitingSuitChoice && gs.currentPlayerIndex === bottomIdx && gs.phase === "PLAYING") ? renderSuitPickerHTML() : ""}
+        ${(!room.watching && gs.awaitingSuitChoice && gs.currentPlayerIndex === bottomIdx && gs.phase === "PLAYING") ? renderSuitPickerHTML() : ""}
         ${(gs.phase === "ROUND_OVER" || gs.phase === "MATCH_OVER") ? renderEndModalHTML(room, gs) : ""}
       </div>
     `;
@@ -1365,7 +1418,7 @@
           ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 6).map((row, idx) => `
+              ${leaderboard.slice(0, 8).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -1374,6 +1427,7 @@
             </div>
           ` : ""}
 
+          <button class="pill-btn" id="end-room">Room & players</button>
           ${isHost ? `
             <div class="row" style="width:100%;margin-top:6px;">
               <button class="btn btn-ghost" style="flex:1;" id="btn-to-lobby">LOBBY</button>
@@ -1389,7 +1443,7 @@
 
   function renderRulesModal() {
     const items = [
-      ["Setup", "52-card deck, 7 cards each. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
+      ["Setup", "7 cards each. One deck for 2–6 players, two decks for 7–8. No stack limit. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
       ["Sets & Chains", "Drop multiple same-rank cards, chain 2s + Jacks together, or chain King(s) + same-suit cover."],
       ["2s (+2) & Black Jacks (+5)", "Stackable together! Red Jacks (♦/♥) cancel every 2 / Black Jack before them."],
       ["8s (Miss a Go)", "Skips next player(s); deflect with an 8 to pass 1 skip forward. Returns to you in 1v1."],
@@ -1420,9 +1474,37 @@
     return String(s || "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
   }
 
+  function roomMenu(room) {
+    const host = room.hostId === room.viewerId;
+    const row = p => `<div class="seat-item"><span>${escapeHtml(p.name)} ${p.id===room.hostId?"· Host":p.isAi?"· AI":p.connected===false?"· Offline":""}</span>
+      ${host && p.id!==room.viewerId && !(p.isAi && room.inGame) ? `<button class="pill-btn remove" data-kick="${p.id}">Kick</button>` : ""}</div>`;
+    return `<div class="modal-backdrop room-menu"><div class="modal-card">
+      <div class="row between"><strong>Room ${room.roomCode}</strong><button class="pill-btn" id="close-room">Close</button></div>
+      <div class="section-label">${room.seats.length} / 8 players</div>${room.seats.map(row).join("")}
+      <div class="section-label">${room.watchers.length} watching · ${room.config.openHands?"Open":"Hidden"} hands</div>
+      ${room.watchers.map(row).join("")}
+      ${host && room.inGame ? '<button class="btn btn-ghost" id="back-all">Return everyone to lobby</button>' : ""}
+      <button class="btn btn-danger" id="leave-room">Leave room</button>
+    </div></div>`;
+  }
+
   function bindEvents() {
     const byId = (id) => document.getElementById(id);
 
+    for (const id of ["room-menu","end-room","close-room"]) byId(id)?.addEventListener("click",()=>{
+      state.showRoom = id!=="close-room"; render();
+    });
+    byId("back-all")?.addEventListener("click",()=>{
+      if(confirm("End this game and return everyone to the lobby?")) {state.showRoom=false; send({type:"return_to_lobby"});}
+    });
+    byId("privacy")?.addEventListener("click",()=>send({type:"update_config",config:{openHands:!state.room.config.openHands}}));
+    byId("take-seat")?.addEventListener("click",()=>send({type:"take_seat"}));
+    document.querySelectorAll("[data-size]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{teamSize:Number(el.dataset.size)}}));
+    document.querySelectorAll("[data-kick]").forEach(el=>el.onclick=()=>{
+      const room=state.room, targetId=el.dataset.kick;
+      const p=[...room.seats,...room.watchers].find(p=>p.id===targetId);
+      if(p && confirm("Remove "+p.name+" from this room?"+(room.gameState && room.seats.includes(p)?" A bot will take over their seat.":""))) send({type:"kick",targetId});
+    });
     byId("btn-theme")?.addEventListener("click", () => {
       const idx = THEMES.findIndex(t => t.id === state.theme);
       state.theme = THEMES[(idx + 1) % THEMES.length].id;
@@ -1472,21 +1554,19 @@
       localStorage.setItem("bj_player_name", name);
       send({ type: "create_room", playerId, name });
     });
-    byId("btn-join")?.addEventListener("click", () => {
+    for(const id of ["btn-join","btn-watch"]) byId(id)?.addEventListener("click", () => {
       const code = state.joinCodeInput.trim().toUpperCase();
       if (!code) { showToast("Enter a room code!"); return; }
       const name = (state.playerName || "Player").trim();
       localStorage.setItem("bj_player_name", name);
-      send({ type: "join_room", roomCode: code, playerId, name });
+      send({ type: "join_room", roomCode: code, playerId, name, watch:id==="btn-watch" });
     });
 
     // Lobby events
-    byId("btn-leave")?.addEventListener("click", () => {
-      state.room = null;
-      state.lastRoomCode = "";
-      sessionStorage.removeItem("bj_last_room");
-      if (state.ws) state.ws.close();
-      render();
+    for(const id of ["btn-leave","leave-room"]) byId(id)?.addEventListener("click",()=>{
+      if(state.room.inGame && !confirm("Leave this game?"+(state.room.watching?"":" A bot will take over your seat.")))return;
+      if(state.ws?.readyState===WebSocket.OPEN) send({type:"leave"});
+      resetRoom();
     });
     byId("btn-copy-link")?.addEventListener("click", async (e) => {
       const url = e.currentTarget.dataset.url;
@@ -1543,17 +1623,6 @@
     });
 
     // Table events
-    byId("btn-back-lobby")?.addEventListener("click", () => {
-      if (state.room && state.room.hostId === state.room.viewerId) {
-        send({ type: "return_to_lobby" });
-      } else {
-        state.room = null;
-        sessionStorage.removeItem("bj_last_room");
-        if (state.ws) state.ws.close();
-        render();
-      }
-    });
-
     const handleDraw = () => {
       const gs = state.room?.gameState;
       if (!gs) return;
@@ -1561,7 +1630,7 @@
       else sendTurnAction({ type: "draw_card" });
     };
     byId("btn-draw")?.addEventListener("click", handleDraw);
-    byId("pile-draw")?.addEventListener("click", handleDraw);
+    if (!state.room?.watching) byId("pile-draw")?.addEventListener("click", handleDraw);
 
     byId("pile-discard")?.addEventListener("click", () => {
       state.showRecent = !state.showRecent;
@@ -1849,10 +1918,15 @@
     else if (!state.room.inGame) html = renderLobby();
     else html = renderTable();
 
+    if (state.showRoom && state.room) html += roomMenu(state.room);
     if (state.showRules) html += renderRulesModal();
     if (state.toast) html += `<div class="toast">${escapeHtml(state.toast)}</div>`;
 
+    const scroll = root.querySelector(".screen-scroll")?.scrollTop || 0;
+    const menuScroll = root.querySelector(".room-menu .modal-card")?.scrollTop || 0;
     root.innerHTML = html;
+    if (scroll && state.room) root.querySelector(".screen-scroll")?.scrollTo(0,scroll);
+    if (menuScroll) root.querySelector(".room-menu .modal-card")?.scrollTo(0,menuScroll);
     updateTensionOverlay();
     bindEvents();
     runPendingFx();
