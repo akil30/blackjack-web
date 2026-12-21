@@ -155,7 +155,7 @@ def _next_surviving_starter(players: List[dict], prev_starter_index: int) -> int
     return 0
 
 
-TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green"}
+TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow"}
 
 SPECIAL_POWERS: Dict[str, dict] = {
     "XRAY": {
@@ -259,6 +259,8 @@ def _team_count_for(player_count: int, config: dict) -> int:
         return 0
     if player_count == 4:
         return 2
+    if player_count == 8:
+        return 2 if config.get("teamSize") == 4 else 4
     if player_count == 6:
         return 3
     return 0
@@ -317,6 +319,9 @@ def _deal_round(
     rng: random.Random,
 ) -> dict:
     deck = standard_deck()
+    # Keep the match deck consistent through Knockout eliminations.
+    if len(players) >= 7:
+        deck.extend({**card, "id": card["id"] + "_2"} for card in standard_deck())
     rng.shuffle(deck)
     dealt = []
     for p in players:
@@ -1360,6 +1365,27 @@ def use_special_power(
         return nxt
 
     return state
+
+
+def next_player_index(state: dict) -> Optional[int]:
+    """Next decision if the current action ends normally, including responses to skips."""
+    if state["phase"] != "PLAYING":
+        return None
+    players = state["players"]
+    idx = state["currentPlayerIndex"]
+    cur = players[idx]
+    if cur.get("extraTurns", 0) and not cur["isEliminated"] and not cur["isSafeThisRound"]:
+        return idx
+    frozen = [p.get("frozenTurns", 0) for p in players]
+    for _ in range(len(players) * 2):
+        idx = (idx + state["direction"]) % len(players)
+        if players[idx]["isEliminated"] or players[idx]["isSafeThisRound"]:
+            continue
+        if frozen[idx]:
+            frozen[idx] -= 1
+            continue
+        return idx
+    return None
 
 
 def _advance_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
