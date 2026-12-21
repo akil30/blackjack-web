@@ -31,6 +31,7 @@ from engine.blackjack_engine import (
     play_cards,
     sort_hand_by_rank,
     sort_hand_by_suit,
+    next_player_index,
     start_new_match,
     start_next_round,
     timeout_turn,
@@ -40,7 +41,9 @@ from engine.blackjack_engine import (
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-BOT_NAMES = ["Rosa", "Grace", "Jude", "Casey", "Morgan"]
+BOT_NAMES = ["Rosa", "Grace", "Jude", "Casey", "Morgan", "Sam", "Avery"]
+MAX_SEATS = 8
+HOST_GRACE = 30
 ALLOWED_REACTIONS = {"😱", "🔥", "😂", "💀", "👏", "👀"}
 
 app = FastAPI(title="Blackjack Multiplayer")
@@ -63,7 +66,14 @@ class Room:
     def __init__(self, code: str, host_id: str, host_name: str):
         self.code = code
         self.host_id = host_id
+        self.visual = None
+        self.watchers = {}
+        self.tokens = {}
+        self.blocked = set()
+        self.host_task = None
         self.config = {
+            "teamSize": 2,
+            "openHands": False,
             "matchFormat": "QUICK_GAME",
             "targetPoints": 3,
             "noAssist": False,
@@ -101,14 +111,15 @@ class Room:
         self.match_recorded = False
 
     def cancel_ai(self):
-        if self.ai_task and not self.ai_task.done():
+        self.visual = None
+        if self.ai_task and self.ai_task is not asyncio.current_task() and not self.ai_task.done():
             self.ai_task.cancel()
         self.ai_task = None
         self.thinking_bot_id = None
         self.thinking_cue = None
 
     def cancel_timer(self):
-        if self.timer_task and not self.timer_task.done():
+        if self.timer_task and self.timer_task is not asyncio.current_task() and not self.timer_task.done():
             self.timer_task.cancel()
         self.timer_task = None
         self.turn_deadline_ms = None
@@ -202,6 +213,8 @@ class Room:
             "type": "room_state",
             "roomCode": self.code,
             "hostId": self.host_id,
+            "watching": viewer_id in self.watchers,
+            "watchers": list(self.watchers.values()),
             "viewerId": viewer_id,
             "config": self.config,
             "seats": self.seats,
@@ -218,8 +231,9 @@ class Room:
 
     def project_game_state(self, viewer_id: str) -> dict:
         assert self.game_state is not None
-        st = self.game_state
-        reveal_all = st["phase"] in ("ROUND_OVER", "MATCH_OVER")
+        st = self.visual or self.game_state
+        reveal_all = (self.config["openHands"] if viewer_id in self.watchers
+                      else st["phase"] in ("ROUND_OVER", "MATCH_OVER"))
         viewer_idx = next((i for i, p in enumerate(st["players"]) if p["id"] == viewer_id), -1)
         is_spectator = (
             viewer_idx >= 0
@@ -276,6 +290,7 @@ class Room:
             "discardCount": len(st["discardPile"]),
             "lastFiveCards": st["discardPile"][-5:],
             "activeSuit": st["activeSuit"],
+            "nextPlayerIndex": next_player_index(st),
             "currentPlayerIndex": st["currentPlayerIndex"],
             "direction": st["direction"],
             "pendingDrawCount": st["pendingDrawCount"],
@@ -325,10 +340,74 @@ async def broadcast_room(room: Room):
     for pid, ws in dead:
         # Only remove if this exact socket is still the active one for pid!
         if room.sockets.get(pid) is ws:
-            room.sockets.pop(pid, None)
-            for s in room.seats:
-                if s["id"] == pid:
-                    s["connected"] = False
+            disconnect(room, pid)
+
+
+def elect_host(room):
+    # Tokens retain join order even when teams are shuffled.
+    eligible = {s["id"] for s in room.seats if not s["isAi"] and s["connected"]}
+    room.host_id = next((pid for pid in room.tokens if pid in eligible), None)
+
+
+async def migrate_later(room, pid):
+    await asyncio.sleep(HOST_GRACE)
+    if room.host_id == pid and pid not in room.sockets:
+        elect_host(room)
+        await broadcast_room(room)
+
+
+def disconnect(room, pid):
+    room.sockets.pop(pid, None)
+    if room.watchers.pop(pid, None):
+        return
+    for seat in room.seats:
+        if seat["id"] == pid:
+            seat["connected"] = False
+    if room.host_id == pid:
+        if room.host_task:
+            room.host_task.cancel()
+        room.host_task = asyncio.create_task(migrate_later(room, pid))
+
+
+async def remove_member(room, pid, kicked=False):
+    seat = next((s for s in room.seats if s["id"] == pid), None)
+    if not seat and pid not in room.watchers:
+        return
+    if kicked and pid == room.host_id:
+        return
+    sock = room.sockets.pop(pid, None)
+    room.watchers.pop(pid, None)
+    if kicked and not (seat and seat["isAi"]):
+        room.blocked.add(pid)
+    if seat:
+        st = room.game_state
+        if st is None:
+            room.seats.remove(seat)
+        elif not seat["isAi"]:
+            # Keep the seat, hand, team and score. Never expose it as a joinable seat.
+            bot = "bot_" + os.urandom(8).hex()
+            idx = next(i for i,p in enumerate(st["players"]) if p["id"] == pid)
+            seat.update(id=bot, name="Bot · " + seat["name"][:10], isAi=True, connected=True, replacement=True)
+            st["players"][idx].update(id=bot, name=seat["name"], isAi=True)
+            for key in ("lastActorId","lastAttackActorId","matchWinnerId","eliminatedThisRoundId"):
+                if st.get(key) == pid:
+                    st[key] = bot
+            st["roundWinnerIds"] = [bot if v == pid else v for v in st["roundWinnerIds"]]
+            if st.get("seatBubble", {}) and st["seatBubble"].get("playerId") == pid:
+                st["seatBubble"] = None
+            if st.get("xrayViewerId") == pid:
+                st["xrayViewerId"] = None
+            if idx == st["currentPlayerIndex"] or st["players"][st["currentPlayerIndex"]]["isAi"]:
+                schedule_turn_handlers(room)
+    if room.host_id == pid:
+        elect_host(room)
+    if sock:
+        try:
+            await sock.send_json({"type": "removed", "kicked": kicked})
+            await sock.close()
+        except Exception:
+            pass
+    await broadcast_room(room)
 
 
 def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
@@ -443,9 +522,12 @@ async def _run_ai_turn(room: Room, extra_buffer: float):
                         "text": f"Played {card_label(card)}",
                         "eventId": visual["eventCounter"],
                     }
-                    room.game_state = visual
+                    if room.game_state is not st: return
+                    room.visual = visual
                     await broadcast_room(room)
                     await asyncio.sleep(step_sec)
+            if room.game_state is not st: return
+            room.visual = None
             room.game_state = final_state
         elif action["type"] == "USE_POWER":
             room.game_state = use_special_power(
@@ -494,14 +576,17 @@ async def websocket_endpoint(ws: WebSocket):
             msg = await ws.receive_json()
             mtype = msg.get("type")
 
+            if current_room and current_room.sockets.get(player_id) is not ws:
+                return
             if mtype == "ping":
-                if current_room and player_id and current_room.sockets.get(player_id) is not ws:
-                    current_room.sockets[player_id] = ws
-                    for s in current_room.seats:
-                        if s["id"] == player_id:
-                            s["connected"] = True
                 await ws.send_json({"type": "pong"})
                 continue
+            if mtype in ("create_room", "join_room"):
+                token = str(msg.get("token") or "")[:96]
+                pid = str(msg.get("playerId") or "")[:36]
+                if current_room or not pid.startswith("p_") or not pid.replace("_", "").isalnum() or len(token) < 24:
+                    await ws.send_json({"type":"error","message":"Refresh the page to join."})
+                    continue
 
             if mtype == "create_room":
                 pid = str(msg.get("playerId") or "").strip()[:36]
@@ -512,6 +597,7 @@ async def websocket_endpoint(ws: WebSocket):
                 code = generate_room_code()
                 room = Room(code, pid, name)
                 room.sockets[pid] = ws
+                room.tokens[pid] = token
                 rooms[code] = room
                 current_room = room
                 player_id = pid
@@ -526,35 +612,54 @@ async def websocket_endpoint(ws: WebSocket):
                     await ws.send_json({"type": "error", "message": f"Room '{code}' not found."})
                     continue
 
+                if pid in room.blocked or room.tokens.get(pid, token) != token:
+                    await ws.send_json({"type":"removed","kicked":True})
+                    continue
                 existing = next((s for s in room.seats if s["id"] == pid), None)
                 if existing:
                     existing["connected"] = True
-                    if room.game_state is None and name:
+                    if room.game_state is None:
                         existing["name"] = name
+                elif msg.get("watch"):
+                    room.watchers[pid] = {"id":pid, "name":name}
+                elif room.game_state or len(room.seats) >= MAX_SEATS:
+                    await ws.send_json({"type":"error","message":"Table full or already playing. Choose Watch Game."})
+                    continue
                 else:
-                    if room.game_state is not None:
-                        await ws.send_json({"type": "error", "message": "Game already in progress in that room."})
-                        continue
-                    if len(room.seats) >= 6:
-                        await ws.send_json({"type": "error", "message": "Room is full (max 6 players)."})
-                        continue
-                    room.seats.append({"id": pid, "name": name, "isAi": False, "connected": True})
-
+                    room.watchers.pop(pid, None)
+                    room.seats.append({"id":pid, "name":name, "connected":True, "isAi":False})
+                room.tokens[pid] = token
                 room.sockets[pid] = ws
+                if room.host_id == pid and room.host_task:
+                    room.host_task.cancel()
+                if not room.host_id:
+                    elect_host(room)
                 current_room = room
                 player_id = pid
                 await broadcast_room(room)
 
             elif current_room and player_id:
                 room = current_room
-                # Self-heal: guarantee this live socket is always registered for broadcasts
-                if room.sockets.get(player_id) is not ws:
-                    room.sockets[player_id] = ws
-                    for s in room.seats:
-                        if s["id"] == player_id:
-                            s["connected"] = True
+                if mtype == "leave":
+                    await remove_member(room, player_id)
+                    return
+                if player_id in room.watchers:
+                    if mtype == "take_seat" and not room.game_state and len(room.seats) < MAX_SEATS:
+                        person = room.watchers.pop(player_id)
+                        room.seats.append(dict(person, isAi=False, connected=True))
+                        if not room.host_id:
+                            elect_host(room)
+                        await broadcast_room(room)
+                    continue
+                if mtype == "kick" and player_id == room.host_id:
+                    await remove_member(room, str(msg.get("targetId")), True)
+                    continue
                 if mtype == "update_config" and player_id == room.host_id and room.game_state is None:
                     cfg = msg.get("config") or {}
+                    if cfg.get("teamSize") in (2,4):
+                        room.config["teamSize"] = cfg["teamSize"]
+                    if isinstance(cfg.get("openHands"), bool):
+                        room.config["openHands"] = cfg["openHands"]
                     if cfg.get("matchFormat") in ("QUICK_GAME", "FIRST_TO_X", "KNOCKOUT"):
                         room.config["matchFormat"] = cfg["matchFormat"]
                     if isinstance(cfg.get("targetPoints"), int):
@@ -577,7 +682,7 @@ async def websocket_endpoint(ws: WebSocket):
                     await broadcast_room(room)
 
                 elif mtype == "add_bot" and player_id == room.host_id and room.game_state is None:
-                    if len(room.seats) < 6:
+                    if len(room.seats) < MAX_SEATS:
                         used = {s["name"] for s in room.seats}
                         bname = next((n for n in BOT_NAMES if n not in used), f"Bot {len(room.seats)}")
                         bot_id = f"bot_{len(room.seats)}_{random.randint(100,999)}"
@@ -595,6 +700,8 @@ async def websocket_endpoint(ws: WebSocket):
                     await broadcast_room(room)
 
                 elif mtype == "start_game" and player_id == room.host_id:
+                    if room.game_state and room.game_state["phase"] != "MATCH_OVER":
+                        continue
                     if len(room.seats) < 2:
                         await ws.send_json({"type": "error", "message": "Need at least 2 players (or add an AI Bot)!"})
                         continue
@@ -622,6 +729,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room.cancel_timer()
                     room.reacted_this_round.clear()
                     room.game_state = None
+                    room.seats = [s for s in room.seats if not s.get("replacement")]
                     await broadcast_room(room)
 
                 elif mtype == "send_reaction" and room.game_state is not None:
@@ -648,7 +756,7 @@ async def websocket_endpoint(ws: WebSocket):
                         declare_knock = bool(msg.get("declareKnocking", False))
                         hand_map = {c["id"]: c for c in st["players"][p_idx]["hand"]}
                         cards = [hand_map[cid] for cid in card_ids if cid in hand_map]
-                        if not cards:
+                        if not cards or len(cards) != len(card_ids) or len(set(card_ids)) != len(cards):
                             continue
                         if can_play_cards(st, p_idx, cards):
                             room.game_state = play_cards(st, cards, declare_knock)
@@ -721,14 +829,11 @@ async def websocket_endpoint(ws: WebSocket):
                         await ws.send_json(room.to_lobby_payload(player_id))
 
     except WebSocketDisconnect:
-        if current_room and player_id:
-            # Guard against an older background socket closing AFTER a newer reconnect socket replaced it!
-            if current_room.sockets.get(player_id) is ws:
-                current_room.sockets.pop(player_id, None)
-                for s in current_room.seats:
-                    if s["id"] == player_id:
-                        s["connected"] = False
-                await broadcast_room(current_room)
+        pass
+    finally:
+        if current_room and current_room.sockets.get(player_id) is ws:
+            disconnect(current_room, player_id)
+            await broadcast_room(current_room)
 
 
 def _get_lan_ip() -> str:
