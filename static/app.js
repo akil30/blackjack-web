@@ -471,6 +471,26 @@
         sessionStorage.setItem("bj_last_room", data.roomCode);
 
         const gs = data.gameState;
+        if (!gs) {
+          state.lanes=false;
+          state.seeRunner=false;
+          state.lastEventIdSeen=0;
+        }
+        if (gs?.config.matchFormat==="RELAY" && !prevRoom?.gameState) {
+          const self=gs.players.find(p=>p.id===data.viewerId);
+          if(self?.leg===2 && self.relayStatus==="waiting") showToast("Get ready, you’re next!");
+        }
+        if (gs?.lastEvent?.type==="BATON" && gs.lastEvent.id!==prevRoom?.gameState?.lastEvent?.id) {
+          const incoming=gs.players.find(p=>p.id===gs.lastEvent.incomingId);
+          const self=gs.players.find(p=>p.id===data.viewerId);
+          if (self && incoming && self.teamId===incoming.teamId) {
+            if(self.id===incoming.id) {
+              state.lanes=false;
+              window.soundFX.playTurnAlert();
+              navigator.vibrate?.([60,40,60]);
+            } else if(self.leg===incoming.leg+1) showToast("Get ready, you’re next!");
+          }
+        }
         if (gs && gs.lastPowerDrop && gs.lastPowerDrop.id > state.lastPowerDropIdSeen) {
           state.lastPowerDropIdSeen = gs.lastPowerDrop.id;
           window.soundFX.playPower();
@@ -796,6 +816,69 @@
     `;
   }
 
+  function relaySetup(room, host) {
+    const {teams,ready}=room.relay;
+    const cfg=room.config, mode=cfg.relayOrder;
+    const controls=(team,action,target,label,disabled=false)=>`<button class="pill-btn" data-order="${action}" data-team="${team}" data-target="${target}" ${disabled?"disabled":""}>${label}</button>`;
+    return `<section class="relay-setup">
+      <strong>🏁 Classic Relay</strong>
+      <small>Seven cards each · One active runner per team · No powers</small>
+      ${host ? `${room.seats.length===8?`<div class="row">${[2,4].map(n=>`<button class="chip ${cfg.teamSize===n?"selected":""}" data-size="${n}">${n===2?"2v2v2v2":"4v4"}</button>`).join("")}</div>`:""}
+        <span class="section-label">Running order</span>
+        <div class="row">${[["random","Random"],["manual","Manual"],["team","Team Choice"]].map(([key,label])=>`<button class="chip ${mode===key?"selected":""}" data-mode="${key}">${label}</button>`).join("")}</div>
+        <div class="row wrap">
+          <button class="pill-btn" id="btn-shuffle-teams">Shuffle teams</button>
+          ${mode==="random"?controls(0,"shuffle","","Shuffle order"):""}
+          <button class="pill-btn" id="toggle-hints">Suggestions · ${cfg.suggestions?"On":"Off"}</button>
+        </div>`:`<span>Running order · ${mode==="team"?"Team Choice":mode}</span>`}
+      ${!teams.length?"Add players to reach 4, 6 or 8 seats.":mode==="team"?"Captains set and confirm their own order. Other teams’ orders stay hidden until the deal.":mode==="manual"?"The host can move runners up or down.":"Shuffle order keeps everyone on their current team."}
+      ${teams.map(({order,captain,confirmed},i)=>{
+        const manage=mode==="manual"?host:mode==="team" && captain===room.viewerId;
+        return `<div class="relay-group"><div class="row between"><span class="badge team-${i}">${TEAM_FULL[i]}</span>
+        ${mode==="team"?(confirmed?"✓ Confirmed":"Waiting for captain"):""}</div>
+        ${order?order.map((pid,j)=>{
+          const p=room.seats.find(s=>s.id===pid);
+          return `<div class="relay-line"><span>${j+1}. ${escapeHtml(p.name)} ${p.isAi?"· AI":pid===captain?"· Captain":""}</span>
+            ${manage?`<div class="row">${mode==="team" && pid!==captain && !p.isAi && p.connected?controls(i,"transfer",pid,"Make captain"):""}${controls(i,"up",pid,"↑",!j)}${controls(i,"down",pid,"↓",j===order.length-1)}</div>`:""}</div>`;
+        }).join(""):""}
+        ${manage && mode==="team"?controls(i,"confirm","","Confirm order",confirmed):""}</div>`;
+      }).join("")}
+      ${host && teams.length?`<button id="relay-deal" class="btn btn-primary" ${ready?"":"disabled"}>${ready?"Start relay":"Waiting for confirmations"}</button>`:""}
+    </section>`;
+  }
+
+  function raceTracker(gs) {
+    const ids=[...new Set(gs.players.map(p=>p.teamId))];
+    return `<div class="race-tracker">${ids.map(i=>{
+      const team=gs.players.filter(p=>p.teamId===i);
+      const done=team.filter(p=>p.relayStatus==="finished").length;
+      return `<button class="race-progress ${gs.lastEvent?.type==="BATON" && team.some(p=>p.id===gs.lastEvent.incomingId) && state.fxEnabled?"baton-arrival":""}" data-lanes title="View running order"><span>${TEAM_LABELS[i]} ${done}/${team.length}</span>
+      <div>${team.map(p=>`<i class="badge ${p.relayStatus==="finished"?"team-"+i:""}"></i>`).join("")}</div></button>`;
+    }).join("")}</div>`;
+  }
+
+  function raceLineup(gs) {
+    return `<div class="modal-backdrop room-menu"><div class="modal-card">
+      <div class="row between"><strong>Running order</strong><button class="pill-btn" data-lanes>Close</button></div>
+      ${[...new Set(gs.players.map(p=>p.teamId))].map(i=>`<span class="badge team-${i}">${TEAM_FULL[i]}</span>
+      ${gs.players.filter(p=>p.teamId===i).map(p=>`<div class="relay-line"><span>${p.leg}. ${escapeHtml(p.name)}</span><b>${p.relayStatus==="active"?p.cardCount+" cards · Playing":p.relayStatus==="finished"?"✓ Finished":"Waiting"}</b></div>`).join("")}`).join("")}
+      </div></div>`;
+  }
+
+  function relayPanel(gs, me, runner) {
+    const waiting = me.relayStatus==="waiting";
+    const upNext = waiting && me.leg===runner?.leg+1;
+    const label = upNext?"You’re next":waiting?"Waiting":me.relayStatus==="finished"?"Finished":"Playing";
+    return `<div class="relay-panel">
+      <div class="team-strip"><strong><i class="team-dot team-${me.teamId}"></i>Leg ${me.leg} · ${label}</strong>
+      ${runner && runner!==me?`<button id="see-runner" class="pill-btn">${state.seeRunner?"Hide hand":"View "+escapeHtml(runner.name)+"’s hand"}</button>`:""}
+      </div>
+      ${runner && runner!==me && state.seeRunner?`<div class="relay-hand">${runner.hand.map(c=>`<button data-advice="${c.id}" ${canSuggest(gs)?"":"disabled"} class="compact-chip ${RED_SUITS.has(c.suit)?"red":"black"}">${c.rank}${SUIT_SYMBOLS[c.suit]}</button>`).join("")}</div>`:""}
+      <span id="team-status" aria-live="polite"></span>
+    </div>`;
+  }
+
+
   function renderLobby() {
     const room = state.room;
     const isHost = room.hostId === room.viewerId;
@@ -882,19 +965,20 @@
             </div>
           ` : ""}
 
+          ${room.relay && !isHost ? relaySetup(room,false):""}
           ${isHost ? `
-            <button class="btn btn-primary btn-full" id="btn-start-game" ${room.seats.length < 2 ? "disabled" : ""}>
+            <button class="btn btn-primary btn-full" id="btn-start-game" ${room.relay?'style="display:none"':""} ${room.seats.length < 2 ? "disabled" : ""}>
               ▶ DEAL CARDS (${room.seats.length} Players)
             </button>
 
             <span class="section-label">Match Format</span>
-            <div class="row">
-              ${[["QUICK_GAME", "Quick Game"], ["FIRST_TO_X", "First to Pts"], ["KNOCKOUT", "Knockout"]].map(([k, l]) =>
+            <div class="row wrap formats">
+              ${[["QUICK_GAME", "Quick Game"], ["FIRST_TO_X", "First to Pts"], ["KNOCKOUT", "Knockout"],["RELAY","🏁 Relay Race"]].map(([k, l]) =>
                 `<div class="chip ${cfg.matchFormat === k ? "selected" : ""}" data-cfg-format="${k}">${l}</div>`
               ).join("")}
             </div>
 
-            ${cfg.matchFormat !== "KNOCKOUT" ? `
+            ${room.relay ? relaySetup(room,true) : cfg.matchFormat !== "KNOCKOUT" ? `
               <div class="row between" style="cursor:pointer;" id="btn-team-mode">
                 <div>
                   <div class="section-label">Team Mode</div>
@@ -955,7 +1039,7 @@
               <div class="chip ${cfg.noAssist ? "selected" : ""}" style="flex:0 0 64px;">${cfg.noAssist ? "ON" : "OFF"}</div>
             </div>
 
-            <div class="row between" style="cursor:pointer;" id="btn-special-powers">
+            <div class="row between" style="cursor:pointer;" id="btn-special-powers" ${room.relay?"hidden":""}>
               <div>
                 <div class="section-label">⚡ Special Powers Mode</div>
                 <div style="font-size:11px;color:var(--muted);">Every 5–9 turns, 1 random player gets a secret power!</div>
@@ -1007,7 +1091,7 @@
   function paintTeamView() {
     const gs = state.room?.gameState;
     const status = document.getElementById("team-status");
-    if (!gs?.config.sharedHands || !status) return;
+    if (!status || !gs) return;
     const viewer = state.room.viewerId;
     const actor = gs.players[gs.currentPlayerIndex];
     const me = gs.players.find(p=>p.id===viewer);
@@ -1024,8 +1108,16 @@
       el.classList.toggle("team-hint", suggestions.some(s=>s.cardId===cid));
     });
     for (const hint of suggestions) {
-      const c=me.hand.find(c=>c.id===hint.cardId);
+      const c=actor.hand.find(c=>c.id===hint.cardId);
       if (c) labels.push((hint.playerId===viewer?"You":hint.name)+" → "+c.rank+SUIT_SYMBOLS[c.suit]);
+    }
+    if (gs.config.matchFormat==="RELAY") {
+      document.querySelectorAll("[data-advice]").forEach(el=>{
+        el.classList.toggle("advised", suggestions.some(h=>h.cardId===el.dataset.advice));
+        el.classList.toggle("picked", selection.includes(el.dataset.advice));
+      });
+      status.textContent=labels.join(" · ") || (canSuggest(gs) && state.seeRunner?"Tap a card above to suggest it":"");
+      return;
     }
     status.textContent = labels.join("   ·   ") || (canSuggest(gs) ? "Tap a card to suggest" :
       (!mine && actor.teamId===me.teamId ? "Teammate playing" : "Shared hand"));
@@ -1035,13 +1127,16 @@
     const room = state.room;
     const gs = room.gameState;
     const viewerIdx = gs.players.findIndex(p => p.id === room.viewerId);
-    const bottomIdx = viewerIdx >= 0 ? viewerIdx : 0;
+    const relay = gs.config.matchFormat==="RELAY";
+    const bottomIdx = viewerIdx >= 0 ? viewerIdx : relay ? Math.max(0,gs.players.findIndex(p=>p.teamId===0 && p.relayStatus==="active")) : 0;
     const bottom = gs.players[bottomIdx];
     const me = room.watching ? {...bottom, hand:[], secretPower:null} : bottom;
-    const total = gs.players.length;
+    const runners = gs.players.filter(p=>p.relayStatus==="active").sort((a,b)=>a.teamId-b.teamId);
+    const runner = runners.find(p=>p.teamId===me.teamId);
+    const total = relay ? runners.length : gs.players.length;
     const clockwiseOpps = [];
     for (let off = 1; off < total; off++) {
-      clockwiseOpps.push(gs.players[(bottomIdx + off) % total]);
+      clockwiseOpps.push(relay ? runners[(me.teamId+off)%total] : gs.players[(bottomIdx+off)%total]);
     }
 
     let leftOpp = null, rightOpp = null, topOpps = [];
@@ -1179,7 +1274,7 @@
     const secsLeft = getTurnSecondsLeft();
 
     return `
-      <div class="table-root ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
+      <div class="table-root ${relay?"relay-table":""} ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
         <div class="table-top-band">
           <div class="corner-left">
             <button class="pill-btn" id="room-menu">☰ ${fmtTag} · ${room.watchers.length} watching</button>
@@ -1194,6 +1289,7 @@
           </div>
         </div>
 
+        ${relay?raceTracker(gs):""}
         <div class="turn-strip ${mine?"mine":""}" aria-live="polite">
           <strong>${mine?"YOUR TURN":escapeHtml(curPlayer.name.toUpperCase())+"’S TURN"}</strong>
           ${next ? `<span>${gs.direction===1?"↻":"↺"} Next · ${next.id===room.viewerId?"You":escapeHtml(next.name)}</span>` : ""}
@@ -1233,6 +1329,7 @@
         </div>
 
         <div class="table-bottom-band">
+          ${relay && !room.watching?relayPanel(gs,me,runner):""}
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:center;">
             ${room.watching ? `<div class="watch-info">Watching · ${room.config.openHands ? "Open hands" : "Hidden hands"}</div>` : ""}
             ${room.watching && room.config.openHands ? `<div class="watch-hand">${bottom.hand.map(c=>escapeHtml(c.rank)+SUIT_SYMBOLS[c.suit]).join(" ")}</div>` : ""}
@@ -1240,7 +1337,7 @@
             ${promptHtml}
             ${me.secretPower ? `<button class="power-btn" id="btn-open-power" ${shared && !isMyTurn?"disabled":""}>⚡ ${escapeHtml(me.secretPower.icon)} ${escapeHtml(me.secretPower.name)}</button>` : ""}
           </div>
-          <div class="action-bar">
+          <div class="action-bar ${relay && me.relayStatus!=="active"?"on-bench":""}">
             <button class="btn btn-success" id="btn-play" ${(!isMyTurn || !selectedCards.length) ? "disabled" : ""}>PLAY${selectedCards.length > 1 ? ` (${selectedCards.length})` : ""}</button>
             <button class="btn btn-knock ${(me.hasKnocked || state.knockArmed) ? "active" : ""}" id="btn-knock" ${(!canPressKnock || me.hasKnocked) ? "disabled" : ""}>
               🔔 ${me.hasKnocked ? "KNOCKED!" : state.knockArmed ? "KNOCK ON" : "KNOCKING"}
@@ -1259,7 +1356,7 @@
             </div>
           </div>
 
-          <div class="hand-wrap" id="hand-wrap">
+          <div class="hand-wrap" id="hand-wrap" ${relay && me.relayStatus==="finished"?'style="display:none"':""}>
             <div class="hand-inner" id="hand-inner">
               ${me.hand.map((c, idx) => {
                 const selIdx = state.selectedIds.indexOf(c.id);
@@ -1284,6 +1381,7 @@
           </div>
         </div>
 
+        ${relay && state.lanes && gs.phase==="PLAYING"?raceLineup(gs):""}
         ${state.showRecent ? `
           <div class="recent-card" id="recent-card">
             <div class="section-label" style="margin-bottom:5px;">Recent Plays</div>
@@ -1449,7 +1547,7 @@
 
           <div style="width:100%;display:flex;flex-direction:column;gap:8px;margin-top:4px;">
             ${gs.players.map(p => {
-              const right = gs.config.matchFormat === "KNOCKOUT"
+              const right = gs.config.matchFormat === "RELAY" ? `${p.turns} turns · ${p.pickups} picked up · ${p.relayStatus}` : gs.config.matchFormat === "KNOCKOUT"
                 ? (p.isEliminated ? "ELIMINATED" : "SURVIVED")
                 : gs.config.matchFormat === "FIRST_TO_X"
                   ? `${p.points} / ${gs.config.targetPoints} pts`
@@ -1487,7 +1585,7 @@
             <div class="row" style="width:100%;margin-top:6px;">
               <button class="btn btn-ghost" style="flex:1;" id="btn-to-lobby">LOBBY</button>
               <button class="btn btn-primary" style="flex:1;" id="${isMatchOver ? "btn-play-again" : "btn-next-round"}">
-                ${isMatchOver ? "PLAY AGAIN" : "NEXT ROUND"}
+                ${gs.config.matchFormat==="RELAY"?"SET ORDER":isMatchOver ? "PLAY AGAIN" : "NEXT ROUND"}
               </button>
             </div>
           ` : `<div style="font-size:12px;color:var(--muted);">Waiting for host…</div>`}
@@ -1498,6 +1596,7 @@
 
   function renderRulesModal() {
     const items = [
+      ["Classic Relay", "Finish your own seven cards to pass the baton. The next team plays next. Tap the race tracker for the order. Waiting and finished runners can view their teammate’s hand. No special powers."],
       ["Shared Hands", "Each team starts with seven cards. Only the current player can change the hand or use a team power. When suggestions are on, tap a card to suggest it to a teammate and tap again to clear it."],
       ["Setup", "7 cards each. One deck for 2–6 players, two decks for 7–8. No stack limit. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
       ["Sets & Chains", "Drop multiple same-rank cards, chain 2s + Jacks together, or chain King(s) + same-suit cover."],
@@ -1555,6 +1654,21 @@
     });
     byId("privacy")?.addEventListener("click",()=>send({type:"update_config",config:{openHands:!state.room.config.openHands}}));
     byId("take-seat")?.addEventListener("click",()=>send({type:"take_seat"}));
+    document.querySelectorAll("[data-mode]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{relayOrder:el.dataset.mode}}));
+    document.querySelectorAll("[data-order]").forEach(el=>el.onclick=()=>{
+      if(el.dataset.order==="transfer" && !confirm("Transfer captaincy to this teammate?"))return;
+      send({type:"relay_order",action:el.dataset.order,team:Number(el.dataset.team),target:el.dataset.target});
+    });
+    byId("relay-deal")?.addEventListener("click",()=>send({type:"start_game"}));
+    document.querySelectorAll("[data-lanes]").forEach(el=>el.onclick=()=>{state.lanes=!state.lanes;render()});
+    byId("see-runner")?.addEventListener("click",()=>{state.seeRunner=!state.seeRunner;render()});
+    document.querySelectorAll("[data-advice]").forEach(el=>el.onclick=()=>{
+      const gs=state.room.gameState;
+      if(!canSuggest(gs))return;
+      const cid=el.dataset.advice;
+      const current=gs.teamView.suggestions.find(h=>h.playerId===state.room.viewerId);
+      send({type:"suggest_card",turn:gs.turnNumber,cardIds:current?.cardId===cid?[]:[cid]});
+    });
     document.querySelectorAll("[data-shared]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{sharedHands:el.dataset.shared==="on"}}));
     byId("toggle-hints")?.addEventListener("click",()=>send({type:"update_config",config:{suggestions:!state.room.config.suggestions}}));
     document.querySelectorAll("[data-size]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{teamSize:Number(el.dataset.size)}}));
@@ -1769,7 +1883,7 @@
     });
 
     byId("btn-next-round")?.addEventListener("click", () => send({ type: "next_round" }));
-    byId("btn-play-again")?.addEventListener("click", () => send({ type: "start_game" }));
+    byId("btn-play-again")?.addEventListener("click", () => send({ type: state.room.config.matchFormat==="RELAY"?"return_to_lobby":"start_game" }));
     byId("btn-to-lobby")?.addEventListener("click", () => send({ type: "return_to_lobby" }));
 
     // Interactive hand cards: Tap, Double-Tap, Flick-Up to play, Hold+Drag to sort!
@@ -1977,7 +2091,7 @@
       const candidate = [...state.selectedIds, cid].map(id => handMap[id]);
       state.selectedIds = canChainCards(candidate) ? [...state.selectedIds, cid] : [cid];
     }
-    if (gs.config.sharedHands) send({type:"preview_cards", turn:gs.turnNumber, cardIds:state.selectedIds});
+    if (gs.config.sharedHands || gs.config.matchFormat==="RELAY") send({type:"preview_cards", turn:gs.turnNumber, cardIds:state.selectedIds});
     render();
   }
 
