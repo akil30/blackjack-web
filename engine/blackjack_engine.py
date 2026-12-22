@@ -311,6 +311,13 @@ def start_next_round(state: dict, rng: Optional[random.Random] = None) -> dict:
     )
 
 
+def _set_hand_field(state, owner, field, value):
+    # deepcopy preserves references to each team's single list of cards.
+    for seat in state["players"]:
+        if seat["hand"] is owner["hand"]:
+            seat[field] = value
+
+
 def _deal_round(
     config: dict,
     players: List[dict],
@@ -318,6 +325,10 @@ def _deal_round(
     starter_index: int,
     rng: random.Random,
 ) -> dict:
+    shared = bool(config.get("sharedHands") and _team_count_for(len(players), config))
+    config = dict(config, sharedHands=shared,
+                  suggestions=bool(shared and config.get("suggestions")))
+    team_hands = {}
     deck = standard_deck()
     # Keep the match deck consistent through Knockout eliminations.
     if len(players) >= 7:
@@ -337,8 +348,14 @@ def _deal_round(
         if p["isEliminated"]:
             dealt.append({**base_reset, "hand": []})
         else:
-            hand = [deck.pop(0) for _ in range(STARTING_HAND_SIZE)]
-            dealt.append({**base_reset, "hand": sort_hand_by_rank(hand)})
+            team = p["teamId"]
+            if shared and team in team_hands:
+                hand = team_hands[team]
+            else:
+                hand = sort_hand_by_rank([deck.pop(0) for _ in range(STARTING_HAND_SIZE)])
+                if shared:
+                    team_hands[team] = hand
+            dealt.append({**base_reset, "hand": hand})
     starter_card = deck.pop(0)
     if not (0 <= starter_index < len(dealt)) or dealt[starter_index]["isEliminated"]:
         starter_index = next((i for i, p in enumerate(dealt) if not p["isEliminated"]), 0)
@@ -472,6 +489,8 @@ def get_playable_first_card_ids(state: dict, player_index: int) -> List[str]:
 def call_knocking(state: dict, player_index: int) -> dict:
     if state["phase"] != "PLAYING":
         return state
+    if state["config"].get("sharedHands") and player_index != state["currentPlayerIndex"]:
+        return state
     if not (0 <= player_index < len(state["players"])):
         return state
     player = state["players"][player_index]
@@ -481,7 +500,7 @@ def call_knocking(state: dict, player_index: int) -> dict:
         return state
 
     nxt = copy.deepcopy(state)
-    nxt["players"][player_index]["hasKnocked"] = True
+    _set_hand_field(nxt, nxt["players"][player_index], "hasKnocked", True)
     ev_id = nxt["eventCounter"] + 1
     nxt["eventCounter"] = ev_id
     nxt["lastActorId"] = player["id"]
@@ -509,9 +528,9 @@ def apply_wrong_card_penalty(
     player = nxt["players"][p_idx]
     draw_count = nxt["pendingDrawCount"] + 1 if nxt["pendingDrawCount"] > 0 else 1
     drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_count, rng)
-    player["hand"] = player["hand"] + drawn
+    player["hand"][:] = player["hand"] + drawn
     if not can_win_in_one_turn(player["hand"]):
-        player["hasKnocked"] = False
+        _set_hand_field(nxt, player, "hasKnocked", False)
 
     ev_id = nxt["eventCounter"] + 1
     attempted_text = " ".join(card_label(c) for c in attempted_cards)
@@ -569,8 +588,8 @@ def play_cards(
         if rank == "K":
             new_disc = nxt["discardPile"] + cards
             drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], new_disc, 1, rng)
-            player["hand"] = drawn
-            player["hasKnocked"] = False
+            player["hand"][:] = drawn
+            _set_hand_field(nxt, player, "hasKnocked", False)
             nxt["drawPile"] = rem_draw
             nxt["discardPile"] = rem_disc
             nxt["activeSuit"] = last_card["suit"]
@@ -593,8 +612,8 @@ def play_cards(
         # Forgot to Knock -> gets attempted cards BACK + draws 1 penalty card!
         if not player["hasKnocked"]:
             drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], 1, rng)
-            player["hand"] = orig_hand + drawn
-            player["hasKnocked"] = False
+            player["hand"][:] = orig_hand + drawn
+            _set_hand_field(nxt, player, "hasKnocked", False)
             nxt["drawPile"] = rem_draw
             nxt["discardPile"] = rem_disc
             nxt["mustCoverKingSuit"] = None
@@ -614,8 +633,8 @@ def play_cards(
             return _advance_turn(nxt)
 
         # Valid Win!
-        player["hand"] = []
-        player["hasKnocked"] = False
+        player["hand"][:] = []
+        _set_hand_field(nxt, player, "hasKnocked", False)
         nxt["discardPile"] = nxt["discardPile"] + cards
         nxt["activeSuit"] = last_card["suit"]
         nxt["mustCoverKingSuit"] = None
@@ -629,8 +648,8 @@ def play_cards(
 
     # Player still has cards left
     knocked_after = (player["hasKnocked"] or declare_knocking) if can_win_in_one_turn(remaining_hand) else False
-    player["hand"] = remaining_hand
-    player["hasKnocked"] = knocked_after
+    player["hand"][:] = remaining_hand
+    _set_hand_field(nxt, player, "hasKnocked", knocked_after)
 
     # Update card-reading public tables
     pid = player["id"]
@@ -855,9 +874,9 @@ def draw_card(state: dict, rng: Optional[random.Random] = None) -> dict:
     draw_cnt = nxt["pendingDrawCount"] if nxt["pendingDrawCount"] > 0 else 1
 
     drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_cnt, rng)
-    player["hand"] = player["hand"] + drawn
+    player["hand"][:] = player["hand"] + drawn
     if not can_win_in_one_turn(player["hand"]):
-        player["hasKnocked"] = False
+        _set_hand_field(nxt, player, "hasKnocked", False)
 
     if state["pendingDrawCount"] == 0:
         missed_suit = state["mustCoverKingSuit"] or state["activeSuit"]
@@ -1090,8 +1109,10 @@ def _maybe_drop_mystery_power(state: dict, rng: Optional[random.Random] = None) 
         state["powerDropRecipients"] = []
     recipient = rng.choice(pool)
     power_id = rng.choice(POWER_IDS)
-    recipient["secretPower"] = power_id
-    state.setdefault("powerDropRecipients", []).append(recipient["id"])
+    _set_hand_field(state, recipient, "secretPower", power_id)
+    state.setdefault("powerDropRecipients", []).extend(
+        p["id"] for p in state["players"] if p["hand"] is recipient["hand"]
+    )
     state["nextPowerDropTurn"] = state["turnNumber"] + rng.randint(5, 9)
     drop_id = state["eventCounter"] + 1
     state["eventCounter"] = drop_id
@@ -1125,12 +1146,12 @@ def use_special_power(
     ev_id = nxt["eventCounter"] + 1
     active_opps = [
         p for p in nxt["players"]
-        if p["id"] != player["id"] and not p["isEliminated"] and not p["isSafeThisRound"]
+        if p["hand"] is not player["hand"] and not p["isEliminated"] and not p["isSafeThisRound"]
     ]
     target = next((p for p in active_opps if p["id"] == target_player_id), None)
 
     if power_id == "XRAY":
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         nxt["xrayViewerId"] = player["id"]
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
@@ -1146,7 +1167,7 @@ def use_special_power(
         return nxt
 
     if power_id == "SHIELD":
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         if nxt["pendingDrawCount"] > 0 or nxt["pendingSkipCount"] > 0:
             nxt["pendingDrawCount"] = 0
             nxt["pendingSkipCount"] = 0
@@ -1163,7 +1184,7 @@ def use_special_power(
                 "type": "SHIELD_BLOCK",
             }
             return nxt
-        player["shieldActive"] = True
+        _set_hand_field(nxt, player, "shieldActive", True)
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
         nxt["seatBubble"] = {"playerId": player["id"], "text": "🛡 Shield Up!", "eventId": ev_id}
@@ -1180,7 +1201,7 @@ def use_special_power(
     if power_id == "SUIT_MAGNET":
         if suit not in SUITS:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         nxt["activeSuit"] = suit
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
@@ -1196,7 +1217,7 @@ def use_special_power(
         return nxt
 
     if power_id == "DOUBLE_TURN":
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         player["extraTurns"] = player.get("extraTurns", 0) + 1
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
@@ -1212,7 +1233,7 @@ def use_special_power(
         return nxt
 
     if power_id == "STACK_BOOST":
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         nxt["pendingDrawCount"] = nxt["pendingDrawCount"] + 2
         nxt["lastAttackActorId"] = player["id"]
         nxt["lastActorId"] = player["id"]
@@ -1231,7 +1252,7 @@ def use_special_power(
     if power_id == "MIRROR_BOUNCE":
         if nxt["pendingDrawCount"] <= 0 and nxt["pendingSkipCount"] <= 0:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         attacker_id = nxt.get("lastAttackActorId")
         attacker_idx = next(
             (i for i, p in enumerate(nxt["players"]) if p["id"] == attacker_id and not p["isEliminated"] and not p["isSafeThisRound"] and i != player_index),
@@ -1271,16 +1292,16 @@ def use_special_power(
         my_card_idx = next((i for i, c in enumerate(player["hand"]) if c["id"] == card_id), -1)
         if my_card_idx < 0:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         my_card = player["hand"].pop(my_card_idx)
         opp_idx = rng.randrange(len(target["hand"]))
         opp_card = target["hand"].pop(opp_idx)
         player["hand"].append(opp_card)
         target["hand"].append(my_card)
         if not can_win_in_one_turn(player["hand"]):
-            player["hasKnocked"] = False
+            _set_hand_field(nxt, player, "hasKnocked", False)
         if not can_win_in_one_turn(target["hand"]):
-            target["hasKnocked"] = False
+            _set_hand_field(nxt, target, "hasKnocked", False)
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
         nxt["seatBubble"] = {"playerId": player["id"], "text": f"🔄 Swapped with {target['name']}", "eventId": ev_id}
@@ -1300,11 +1321,11 @@ def use_special_power(
         my_card_idx = next((i for i, c in enumerate(player["hand"]) if c["id"] == card_id), -1)
         if my_card_idx < 0:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         gifted = player["hand"].pop(my_card_idx)
         target["hand"].append(gifted)
         if not can_win_in_one_turn(target["hand"]):
-            target["hasKnocked"] = False
+            _set_hand_field(nxt, target, "hasKnocked", False)
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
         nxt["seatBubble"] = {"playerId": player["id"], "text": f"🎁 Gifted to {target['name']}", "eventId": ev_id}
@@ -1321,7 +1342,7 @@ def use_special_power(
     if power_id == "HAND_SCRAMBLE":
         if not target or not target["hand"]:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         count = min(2, len(target["hand"]))
         rng.shuffle(target["hand"])
         returned = [target["hand"].pop() for _ in range(count)]
@@ -1332,7 +1353,7 @@ def use_special_power(
         nxt["drawPile"] = rem_draw
         nxt["discardPile"] = rem_disc
         if not can_win_in_one_turn(target["hand"]):
-            target["hasKnocked"] = False
+            _set_hand_field(nxt, target, "hasKnocked", False)
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
         nxt["seatBubble"] = {"playerId": player["id"], "text": f"🌪 Scrambled {target['name']}", "eventId": ev_id}
@@ -1349,7 +1370,7 @@ def use_special_power(
     if power_id == "ICE_FREEZE":
         if not target:
             return state
-        player["secretPower"] = None
+        _set_hand_field(nxt, player, "secretPower", None)
         target["frozenTurns"] = target.get("frozenTurns", 0) + 1
         nxt["lastActorId"] = player["id"]
         nxt["lastActionKind"] = "POWER"
@@ -1414,7 +1435,7 @@ def _advance_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
         state["currentPlayerIndex"] = idx
         state["turnNumber"] += 1
         if p.get("shieldActive") and (state["pendingDrawCount"] > 0 or state["pendingSkipCount"] > 0):
-            p["shieldActive"] = False
+            _set_hand_field(state, p, "shieldActive", False)
             state["pendingDrawCount"] = 0
             state["pendingSkipCount"] = 0
             state["lastAttackActorId"] = None
