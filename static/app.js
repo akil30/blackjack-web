@@ -446,6 +446,14 @@
         spawnFloatingReaction(data.playerId, data.emoji);
         return;
       }
+      if (data.type === "team_view") {
+        const gs = state.room?.gameState;
+        if (gs && gs.turnNumber === data.turn && gs.eventCounter === data.event) {
+          gs.teamView = data.view;
+          paintTeamView();
+        }
+        return;
+      }
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
@@ -558,7 +566,7 @@
         wasMyTurn = isMyTurnNow;
 
         // Clear selection when turn or hand changes significantly
-        if (!gs || (prevRoom?.gameState?.eventCounter !== gs.eventCounter)) {
+        if (!gs || prevRoom?.gameState?.eventCounter !== gs.eventCounter || prevRoom?.gameState?.turnNumber !== gs.turnNumber) {
           state.selectedIds = [];
           state.knockArmed = false;
         }
@@ -901,6 +909,17 @@
                 <button class="chip ${cfg.teamSize===4?"selected":""}" data-size="4">4v4</button>
               </div>` : ""}
               ${cfg.teamMode && [4,6,8].includes(room.seats.length) ? `
+                <div class="shared-settings">
+                  <span class="section-label">Team hands</span>
+                  <div class="row">
+                    <button class="chip ${cfg.sharedHands?"":"selected"}" data-shared="off">Individual Hands</button>
+                    <button class="chip ${cfg.sharedHands?"selected":""}" data-shared="on">Shared Hands</button>
+                  </div>
+                  <small>${cfg.sharedHands?"Seven cards per team. Take turns playing the same hand.":"Seven cards per player."}</small>
+                  ${cfg.sharedHands ? `<button class="row between hint-toggle" id="toggle-hints" aria-pressed="${cfg.suggestions}">
+                    <span>Teammate Suggestions</span><span class="chip ${cfg.suggestions?"selected":""}">${cfg.suggestions?"ON":"OFF"}</span>
+                  </button><small>Tap a card on a teammate’s turn to suggest it privately.</small>` : ""}
+                </div>
                 <button class="pill-btn" id="btn-shuffle-teams" style="align-self:flex-start;">🔀 Shuffle Teams</button>
               ` : ""}
             ` : ""}
@@ -956,7 +975,8 @@
             </div>
           ` : `
             <div style="text-align:center;color:var(--muted);font-size:13px;padding:8px 0;">
-              Waiting for host to deal cards…
+              Waiting for host to deal cards.
+              ${cfg.teamMode && cfg.sharedHands && [4,6,8].includes(room.seats.length) ? `<div>Shared Hands · 7 per team · Suggestions ${cfg.suggestions?"on":"off"}</div>` : ""}…
               ${timerSec > 0 ? `<div style="margin-top:4px;color:var(--accent);font-weight:800;">⏱ Turn Timer: ${timerSec}s</div>` : ""}
               ${cfg.specialPowers ? `<div style="margin-top:4px;color:#FACC15;font-weight:800;">⚡ Special Powers Mode ON</div>` : ""}
             </div>
@@ -976,6 +996,39 @@
         </div>
       </div>
     `;
+  }
+
+  function canSuggest(gs) {
+    return gs.config.suggestions && gs.phase==="PLAYING" && !gs.awaitingSuitChoice &&
+      gs.teamView?.suggestions && gs.players[gs.currentPlayerIndex].id !== state.room.viewerId;
+  }
+
+  // Only patch the card highlights. Receiving a hint must not interrupt a drag or tap.
+  function paintTeamView() {
+    const gs = state.room?.gameState;
+    const status = document.getElementById("team-status");
+    if (!gs?.config.sharedHands || !status) return;
+    const viewer = state.room.viewerId;
+    const actor = gs.players[gs.currentPlayerIndex];
+    const me = gs.players.find(p=>p.id===viewer);
+    if (!me) return;
+    const {selection=[], suggestions=[]} = gs.teamView || {};
+    const labels = [];
+    const mine = actor.id===viewer;
+    document.querySelectorAll("#hand-inner [data-card-id]").forEach(el=>{
+      const cid=el.dataset.cardId;
+      const index=selection.indexOf(cid);
+      el.classList.toggle("team-choice", !mine && index>=0);
+      if (!mine && index>=0) el.dataset.pick=index+1;
+      else delete el.dataset.pick;
+      el.classList.toggle("team-hint", suggestions.some(s=>s.cardId===cid));
+    });
+    for (const hint of suggestions) {
+      const c=me.hand.find(c=>c.id===hint.cardId);
+      if (c) labels.push((hint.playerId===viewer?"You":hint.name)+" → "+c.rank+SUIT_SYMBOLS[c.suit]);
+    }
+    status.textContent = labels.join("   ·   ") || (canSuggest(gs) ? "Tap a card to suggest" :
+      (!mine && actor.teamId===me.teamId ? "Teammate playing" : "Shared hand"));
   }
 
   function renderTable() {
@@ -1006,6 +1059,7 @@
     const curPlayer = gs.players[gs.currentPlayerIndex];
     const next = gs.players[gs.nextPlayerIndex];
     const mine = curPlayer.id === room.viewerId;
+    const shared = gs.config.sharedHands && !room.watching;
     const isMyTurn = mine && gs.phase === "PLAYING" && !gs.awaitingSuitChoice;
     const noAssist = gs.config.noAssist;
     const playableSet = new Set(gs.playableFirstCardIds || []);
@@ -1182,8 +1236,9 @@
           <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:center;">
             ${room.watching ? `<div class="watch-info">Watching · ${room.config.openHands ? "Open hands" : "Hidden hands"}</div>` : ""}
             ${room.watching && room.config.openHands ? `<div class="watch-hand">${bottom.hand.map(c=>escapeHtml(c.rank)+SUIT_SYMBOLS[c.suit]).join(" ")}</div>` : ""}
+            ${shared ? `<div class="team-strip"><strong><i class="team-dot team-${me.teamId}"></i>${TEAM_FULL[me.teamId]} · ${me.cardCount}</strong><span id="team-status" aria-live="polite"></span></div>` : ""}
             ${promptHtml}
-            ${me.secretPower ? `<button class="power-btn" id="btn-open-power">⚡ ${escapeHtml(me.secretPower.icon)} ${escapeHtml(me.secretPower.name)}</button>` : ""}
+            ${me.secretPower ? `<button class="power-btn" id="btn-open-power" ${shared && !isMyTurn?"disabled":""}>⚡ ${escapeHtml(me.secretPower.icon)} ${escapeHtml(me.secretPower.name)}</button>` : ""}
           </div>
           <div class="action-bar">
             <button class="btn btn-success" id="btn-play" ${(!isMyTurn || !selectedCards.length) ? "disabled" : ""}>PLAY${selectedCards.length > 1 ? ` (${selectedCards.length})` : ""}</button>
@@ -1191,7 +1246,7 @@
               🔔 ${me.hasKnocked ? "KNOCKED!" : state.knockArmed ? "KNOCK ON" : "KNOCKING"}
             </button>
             <button class="btn ${gs.pendingDrawCount > 0 ? "btn-danger" : "btn-ghost"}" id="btn-draw" ${!isMyTurn ? "disabled" : ""}>${drawBtnLabel}</button>
-            <button class="btn btn-ghost" id="btn-sort">⇅ ${state.sortBySuit ? "SUIT" : "RANK"}</button>
+            <button class="btn btn-ghost" id="btn-sort" ${shared && !isMyTurn?"disabled":""}>⇅ ${state.sortBySuit ? "SUIT" : "RANK"}</button>
             <div class="reaction-wrap">
               <button class="btn btn-ghost" id="btn-react-toggle" ${room.hasReactedThisRound ? "disabled" : ""} style="padding:8px 10px;" title="${room.hasReactedThisRound ? "1 reaction per round" : "Send Reaction"}">
                 ${room.hasReactedThisRound ? "✓" : "😊"}
@@ -1247,7 +1302,7 @@
 
   function renderPowerModalHTML(gs, me, isMyTurn) {
     const pw = me.secretPower;
-    const opps = gs.players.filter(p => p.id !== me.id && !p.isEliminated && !p.isSafeThisRound);
+    const opps = gs.players.filter(p => p.id !== me.id && (!gs.config.sharedHands || p.teamId !== me.teamId) && !p.isEliminated && !p.isSafeThisRound);
     const needTarget = pw.needsTargetPlayer;
     const needCard = pw.needsCard;
     const needSuit = pw.needsSuit;
@@ -1443,6 +1498,7 @@
 
   function renderRulesModal() {
     const items = [
+      ["Shared Hands", "Each team starts with seven cards. Only the current player can change the hand or use a team power. When suggestions are on, tap a card to suggest it to a teammate and tap again to clear it."],
       ["Setup", "7 cards each. One deck for 2–6 players, two decks for 7–8. No stack limit. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
       ["Sets & Chains", "Drop multiple same-rank cards, chain 2s + Jacks together, or chain King(s) + same-suit cover."],
       ["2s (+2) & Black Jacks (+5)", "Stackable together! Red Jacks (♦/♥) cancel every 2 / Black Jack before them."],
@@ -1499,6 +1555,8 @@
     });
     byId("privacy")?.addEventListener("click",()=>send({type:"update_config",config:{openHands:!state.room.config.openHands}}));
     byId("take-seat")?.addEventListener("click",()=>send({type:"take_seat"}));
+    document.querySelectorAll("[data-shared]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{sharedHands:el.dataset.shared==="on"}}));
+    byId("toggle-hints")?.addEventListener("click",()=>send({type:"update_config",config:{suggestions:!state.room.config.suggestions}}));
     document.querySelectorAll("[data-size]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{teamSize:Number(el.dataset.size)}}));
     document.querySelectorAll("[data-kick]").forEach(el=>el.onclick=()=>{
       const room=state.room, targetId=el.dataset.kick;
@@ -1728,6 +1786,17 @@
 
     handCards.forEach((el, idx) => {
       const cid = el.dataset.cardId;
+      const gs = state.room.gameState;
+      if (gs.config.sharedHands && gs.players[gs.currentPlayerIndex].id !== state.room.viewerId) {
+        if (canSuggest(gs)) {
+          el.classList.add("suggestible");
+          el.onclick = () => {
+            const current = gs.teamView.suggestions.find(h=>h.playerId===state.room.viewerId);
+            send({type:"suggest_card", turn:gs.turnNumber, cardIds:current?.cardId===cid?[]:[cid]});
+          };
+        }
+        return;
+      }
       let startX = 0, startY = 0, longPressTimer = null;
       let isReordering = false, isFlicking = false, activePointerId = null;
       let slotCenters = [];
@@ -1908,6 +1977,7 @@
       const candidate = [...state.selectedIds, cid].map(id => handMap[id]);
       state.selectedIds = canChainCards(candidate) ? [...state.selectedIds, cid] : [cid];
     }
+    if (gs.config.sharedHands) send({type:"preview_cards", turn:gs.turnNumber, cardIds:state.selectedIds});
     render();
   }
 
@@ -1929,6 +1999,7 @@
     if (menuScroll) root.querySelector(".room-menu .modal-card")?.scrollTo(0,menuScroll);
     updateTensionOverlay();
     bindEvents();
+    paintTeamView();
     runPendingFx();
   }
 
