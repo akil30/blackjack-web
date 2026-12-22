@@ -15,6 +15,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from engine.relay import RelayLobby, record_leg, relay_awards
 from engine.ai_player import choose_ai_action, compute_thinking_time
 from engine.blackjack_engine import (
     SPECIAL_POWERS,
@@ -67,12 +68,14 @@ class Room:
         self.code = code
         self.host_id = host_id
         self.visual = None
+        self.relay = RelayLobby()
         self.team_notes = {}
         self.watchers = {}
         self.tokens = {}
         self.blocked = set()
         self.host_task = None
         self.config = {
+            "relayOrder": "random",
             "teamSize": 2,
             "sharedHands": False,
             "suggestions": False,
@@ -138,6 +141,8 @@ class Room:
     def record_turn_metrics(self, prev_state: Optional[dict], new_state: dict):
         if not new_state:
             return
+        if prev_state and new_state is not prev_state and new_state["config"]["matchFormat"] == "RELAY":
+            record_leg(prev_state, new_state)
         # Track peak hand size for Comeback Kid award
         for p in new_state["players"]:
             name = p["name"]
@@ -204,7 +209,7 @@ class Room:
             if self.mistakes:
                 top_m = max(self.mistakes.items(), key=lambda x: x[1])
                 awards.append({"icon": "😅", "title": "Caught Out", "player": top_m[0], "detail": f"{top_m[1]} mistake(s)"})
-            self.match_awards = awards[:3]
+            self.match_awards = relay_awards(new_state) if new_state["config"]["matchFormat"] == "RELAY" else awards[:3]
 
     def to_lobby_payload(self, viewer_id: str) -> dict:
         lb = sorted(
@@ -214,6 +219,7 @@ class Room:
         )
         return {
             "type": "room_state",
+            "relay": self.relay.view(self, viewer_id) if self.config["matchFormat"] == "RELAY" and not self.game_state else None,
             "roomCode": self.code,
             "hostId": self.host_id,
             "watching": viewer_id in self.watchers,
@@ -234,10 +240,10 @@ class Room:
 
     def team_view(self, viewer_id):
         st = self.game_state
-        if not st or not st["config"]["sharedHands"] or st["phase"] != "PLAYING":
+        if not st or not (st["config"]["sharedHands"] or st["config"]["matchFormat"] == "RELAY") or st["phase"] != "PLAYING":
             return {}
         actor = st["players"][st["currentPlayerIndex"]]
-        members = {p["id"]: p["name"] for p in st["players"] if p["hand"] is actor["hand"]}
+        members = {p["id"]: p["name"] for p in st["players"] if p["teamId"] == actor["teamId"]}
         if viewer_id not in members or actor["isAi"] or st["awaitingSuitChoice"]:
             return {}
         hints = []
@@ -271,7 +277,7 @@ class Room:
         turn = (st["turnNumber"], st["eventCounter"], actor["id"])
         self.team_notes[seat["id"]] = (turn, ids)
         for member in st["players"]:
-            if member["hand"] is not actor["hand"] or (choosing and member is actor):
+            if member["teamId"] != actor["teamId"] or (choosing and member is actor):
                 continue
             pid = member["id"]
             sock = self.sockets.get(pid)
@@ -297,6 +303,8 @@ class Room:
         projected_players = []
         for idx, p in enumerate(st["players"]):
             is_viewer = idx == viewer_idx
+            runner_visible = (viewer_idx >= 0 and p.get("relayStatus") == "active"
+                              and p["teamId"] == st["players"][viewer_idx]["teamId"])
             seat_meta = next((s for s in self.seats if s["id"] == p["id"]), None)
             sp_id = p.get("secretPower")
             projected_players.append(
@@ -307,7 +315,8 @@ class Room:
                     "teamId": p.get("teamId"),
                     "connected": True if p["isAi"] else bool(seat_meta and seat_meta.get("connected", True)),
                     "cardCount": len(p["hand"]),
-                    "hand": p["hand"] if (is_viewer or reveal_all or is_spectator or is_xray_viewer) else [],
+                    **{key:p[key] for key in ("leg","relayStatus","turns","pickups") if key in p},
+                    "hand": p["hand"] if (is_viewer or runner_visible or reveal_all or is_spectator or is_xray_viewer) else [],
                     "points": p["points"],
                     "isEliminated": p["isEliminated"],
                     "isSafeThisRound": p["isSafeThisRound"],
@@ -328,7 +337,7 @@ class Room:
                 playable_first_ids = get_playable_first_card_ids(st, viewer_idx)
             can_knock_now = (
                 st["phase"] == "PLAYING"
-                and (not st["config"]["sharedHands"] or viewer_idx == st["currentPlayerIndex"])
+                and ((not st["config"]["sharedHands"] and not vp.get("relayStatus")) or viewer_idx == st["currentPlayerIndex"])
                 and not vp["isEliminated"]
                 and not vp["isSafeThisRound"]
                 and not vp["hasKnocked"]
@@ -711,6 +720,10 @@ async def websocket_endpoint(ws: WebSocket):
                 if mtype == "kick" and player_id == room.host_id:
                     await remove_member(room, str(msg.get("targetId")), True)
                     continue
+                if mtype == "relay_order" and not room.game_state and room.config["matchFormat"] == "RELAY":
+                    room.relay.change(room, player_id, msg)
+                    await broadcast_room(room)
+                    continue
                 if mtype == "update_config" and player_id == room.host_id and room.game_state is None:
                     cfg = msg.get("config") or {}
                     for key in ("sharedHands", "suggestions"):
@@ -720,7 +733,11 @@ async def websocket_endpoint(ws: WebSocket):
                         room.config["teamSize"] = cfg["teamSize"]
                     if isinstance(cfg.get("openHands"), bool):
                         room.config["openHands"] = cfg["openHands"]
-                    if cfg.get("matchFormat") in ("QUICK_GAME", "FIRST_TO_X", "KNOCKOUT"):
+                    if cfg.get("relayOrder") in ("random", "manual", "team"):
+                        room.config["relayOrder"] = cfg["relayOrder"]
+                    if cfg.get("matchFormat") in ("QUICK_GAME", "FIRST_TO_X", "KNOCKOUT", "RELAY"):
+                        if room.config["matchFormat"] != cfg["matchFormat"]:
+                            room.relay = RelayLobby()
                         room.config["matchFormat"] = cfg["matchFormat"]
                     if isinstance(cfg.get("targetPoints"), int):
                         room.config["targetPoints"] = max(2, min(10, cfg["targetPoints"]))
@@ -733,6 +750,8 @@ async def websocket_endpoint(ws: WebSocket):
                     if isinstance(cfg.get("turnTimerSeconds"), int):
                         tval = cfg["turnTimerSeconds"]
                         room.config["turnTimerSeconds"] = 0 if tval <= 0 else max(5, min(120, tval))
+                    if room.config["matchFormat"] == "RELAY":
+                        room.config.update(teamMode=True, sharedHands=False, specialPowers=False)
                     if room.config["matchFormat"] == "KNOCKOUT":
                         room.config["teamMode"] = False
                     if cfg.get("aiDifficulty") in ("EASY", "MEDIUM", "HARD"):
@@ -762,6 +781,12 @@ async def websocket_endpoint(ws: WebSocket):
                 elif mtype == "start_game" and player_id == room.host_id:
                     if room.game_state and room.game_state["phase"] != "MATCH_OVER":
                         continue
+                    lineup = room.seats
+                    if room.config["matchFormat"] == "RELAY":
+                        lineup = room.relay.lineup(room)
+                        if room.game_state or not lineup:
+                            await ws.send_json({"type":"error","message":"Return to the lobby and confirm all relay orders with 4, 6 or 8 players."})
+                            continue
                     if len(room.seats) < 2:
                         await ws.send_json({"type": "error", "message": "Need at least 2 players (or add an AI Bot)!"})
                         continue
@@ -770,7 +795,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room._reset_match_metrics()
                     room.team_notes.clear()
                     room.reacted_this_round.clear()
-                    room.game_state = start_new_match(room.seats, room.config)
+                    room.game_state = start_new_match(lineup, room.config)
                     room.record_turn_metrics(None, room.game_state)
                     schedule_turn_handlers(room, extra_buffer=0.9)
                     await broadcast_room(room)
@@ -792,6 +817,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room.team_notes.clear()
                     room.reacted_this_round.clear()
                     room.game_state = None
+                    room.relay = RelayLobby()
                     room.seats = [s for s in room.seats if not s.get("replacement")]
                     await broadcast_room(room)
 
@@ -816,6 +842,11 @@ async def websocket_endpoint(ws: WebSocket):
                     if mtype in ("suggest_card", "preview_cards"):
                         await room.update_team_view(p_idx, msg)
                         continue
+                    if st["config"]["matchFormat"] == "RELAY":
+                        if mtype not in ("sort_hand","reorder_hand") and p_idx != st["currentPlayerIndex"]:
+                            continue
+                        if st["phase"] != "PLAYING" or mtype == "use_power":
+                            continue
                     if shared and (st["phase"] != "PLAYING" or p_idx != st["currentPlayerIndex"]):
                         continue
                     if mtype == "play_cards":
@@ -889,7 +920,7 @@ async def websocket_endpoint(ws: WebSocket):
                         if isinstance(fi, int) and isinstance(ti, int) and 0 <= fi < len(hand) and 0 <= ti < len(hand) and fi != ti:
                             moved = hand.pop(fi)
                             hand.insert(ti, moved)
-                            if shared:
+                            if shared or st["players"][p_idx].get("relayStatus") == "active":
                                 await broadcast_room(room)
                             else:
                                 await ws.send_json(room.to_lobby_payload(player_id))
@@ -898,7 +929,7 @@ async def websocket_endpoint(ws: WebSocket):
                         by_suit = bool(msg.get("bySuit", False))
                         hand = st["players"][p_idx]["hand"]
                         hand[:] = sort_hand_by_suit(hand) if by_suit else sort_hand_by_rank(hand)
-                        if shared:
+                        if shared or st["players"][p_idx].get("relayStatus") == "active":
                             await broadcast_room(room)
                         else:
                             await ws.send_json(room.to_lobby_payload(player_id))
