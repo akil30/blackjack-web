@@ -67,12 +67,15 @@ class Room:
         self.code = code
         self.host_id = host_id
         self.visual = None
+        self.team_notes = {}
         self.watchers = {}
         self.tokens = {}
         self.blocked = set()
         self.host_task = None
         self.config = {
             "teamSize": 2,
+            "sharedHands": False,
+            "suggestions": False,
             "openHands": False,
             "matchFormat": "QUICK_GAME",
             "targetPoints": 3,
@@ -229,6 +232,56 @@ class Room:
             "gameState": self.project_game_state(viewer_id) if self.game_state else None,
         }
 
+    def team_view(self, viewer_id):
+        st = self.game_state
+        if not st or not st["config"]["sharedHands"] or st["phase"] != "PLAYING":
+            return {}
+        actor = st["players"][st["currentPlayerIndex"]]
+        members = {p["id"]: p["name"] for p in st["players"] if p["hand"] is actor["hand"]}
+        if viewer_id not in members or actor["isAi"] or st["awaitingSuitChoice"]:
+            return {}
+        hints = []
+        selected = []
+        for pid, (turn, ids) in self.team_notes.items():
+            if turn != (st["turnNumber"], st["eventCounter"], actor["id"]) or pid not in members:
+                continue
+            if pid == actor["id"]:
+                selected = ids
+            elif ids and st["config"]["suggestions"] and pid in self.sockets:
+                hints.append(dict(playerId=pid, name=members[pid], cardId=ids[0]))
+        return {"suggestions": hints, "selection": selected}
+
+    async def update_team_view(self, idx, msg):
+        st = self.game_state
+        seat = st["players"][idx]
+        actor = st["players"][st["currentPlayerIndex"]]
+        if not self.team_view(seat["id"]) or msg.get("turn") != st["turnNumber"]:
+            return
+        choosing = seat is actor
+        if choosing != (msg["type"] == "preview_cards"):
+            return
+        if not choosing and not st["config"]["suggestions"]:
+            return
+        ids = msg.get("cardIds")
+        allowed = {c["id"] for c in actor["hand"]}
+        if not isinstance(ids, list) or len(ids) > (len(allowed) if choosing else 1):
+            return
+        if any(not isinstance(cid, str) or cid not in allowed for cid in ids) or len(set(ids)) != len(ids):
+            return
+        turn = (st["turnNumber"], st["eventCounter"], actor["id"])
+        self.team_notes[seat["id"]] = (turn, ids)
+        for member in st["players"]:
+            if member["hand"] is not actor["hand"] or (choosing and member is actor):
+                continue
+            pid = member["id"]
+            sock = self.sockets.get(pid)
+            if sock and self.game_state is st:
+                try:
+                    await sock.send_json({"type":"team_view", "turn":st["turnNumber"],
+                                          "event":st["eventCounter"], "view":self.team_view(pid)})
+                except Exception:
+                    continue
+
     def project_game_state(self, viewer_id: str) -> dict:
         assert self.game_state is not None
         st = self.visual or self.game_state
@@ -275,6 +328,7 @@ class Room:
                 playable_first_ids = get_playable_first_card_ids(st, viewer_idx)
             can_knock_now = (
                 st["phase"] == "PLAYING"
+                and (not st["config"]["sharedHands"] or viewer_idx == st["currentPlayerIndex"])
                 and not vp["isEliminated"]
                 and not vp["isSafeThisRound"]
                 and not vp["hasKnocked"]
@@ -283,6 +337,8 @@ class Room:
 
         return {
             "config": st["config"],
+            "turnNumber": st["turnNumber"],
+            "teamView": self.team_view(viewer_id),
             "players": projected_players,
             "drawPileCount": len(st["drawPile"]),
             "discardTop": st["discardPile"][-1] if st["discardPile"] else None,
@@ -358,6 +414,7 @@ async def migrate_later(room, pid):
 
 def disconnect(room, pid):
     room.sockets.pop(pid, None)
+    room.team_notes.pop(pid, None)
     if room.watchers.pop(pid, None):
         return
     for seat in room.seats:
@@ -433,7 +490,7 @@ async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, s
         st = room.game_state
         if not st or st["phase"] != "PLAYING":
             return
-        if st["turnNumber"] != expected_turn or st["eventCounter"] != expected_event:
+        if st["turnNumber"] != expected_turn or (st["eventCounter"] != expected_event and st["lastActionKind"] != "KNOCK"):
             return
         prev = st
         room.game_state = timeout_turn(st)
@@ -656,6 +713,9 @@ async def websocket_endpoint(ws: WebSocket):
                     continue
                 if mtype == "update_config" and player_id == room.host_id and room.game_state is None:
                     cfg = msg.get("config") or {}
+                    for key in ("sharedHands", "suggestions"):
+                        if isinstance(cfg.get(key), bool):
+                            room.config[key] = cfg[key]
                     if cfg.get("teamSize") in (2,4):
                         room.config["teamSize"] = cfg["teamSize"]
                     if isinstance(cfg.get("openHands"), bool):
@@ -708,6 +768,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room.cancel_ai()
                     room.cancel_timer()
                     room._reset_match_metrics()
+                    room.team_notes.clear()
                     room.reacted_this_round.clear()
                     room.game_state = start_new_match(room.seats, room.config)
                     room.record_turn_metrics(None, room.game_state)
@@ -718,6 +779,7 @@ async def websocket_endpoint(ws: WebSocket):
                     if room.game_state["phase"] == "ROUND_OVER":
                         room.cancel_ai()
                         room.cancel_timer()
+                        room.team_notes.clear()
                         room.reacted_this_round.clear()
                         room.game_state = start_next_round(room.game_state)
                         room.record_turn_metrics(None, room.game_state)
@@ -727,6 +789,7 @@ async def websocket_endpoint(ws: WebSocket):
                 elif mtype == "return_to_lobby" and player_id == room.host_id:
                     room.cancel_ai()
                     room.cancel_timer()
+                    room.team_notes.clear()
                     room.reacted_this_round.clear()
                     room.game_state = None
                     room.seats = [s for s in room.seats if not s.get("replacement")]
@@ -749,6 +812,12 @@ async def websocket_endpoint(ws: WebSocket):
                     if p_idx < 0:
                         continue
 
+                    shared = st["config"]["sharedHands"]
+                    if mtype in ("suggest_card", "preview_cards"):
+                        await room.update_team_view(p_idx, msg)
+                        continue
+                    if shared and (st["phase"] != "PLAYING" or p_idx != st["currentPlayerIndex"]):
+                        continue
                     if mtype == "play_cards":
                         if p_idx != st["currentPlayerIndex"] or st["phase"] != "PLAYING" or st["awaitingSuitChoice"]:
                             continue
@@ -820,13 +889,19 @@ async def websocket_endpoint(ws: WebSocket):
                         if isinstance(fi, int) and isinstance(ti, int) and 0 <= fi < len(hand) and 0 <= ti < len(hand) and fi != ti:
                             moved = hand.pop(fi)
                             hand.insert(ti, moved)
-                            await ws.send_json(room.to_lobby_payload(player_id))
+                            if shared:
+                                await broadcast_room(room)
+                            else:
+                                await ws.send_json(room.to_lobby_payload(player_id))
 
                     elif mtype == "sort_hand":
                         by_suit = bool(msg.get("bySuit", False))
                         hand = st["players"][p_idx]["hand"]
-                        st["players"][p_idx]["hand"] = sort_hand_by_suit(hand) if by_suit else sort_hand_by_rank(hand)
-                        await ws.send_json(room.to_lobby_payload(player_id))
+                        hand[:] = sort_hand_by_suit(hand) if by_suit else sort_hand_by_rank(hand)
+                        if shared:
+                            await broadcast_room(room)
+                        else:
+                            await ws.send_json(room.to_lobby_payload(player_id))
 
     except WebSocketDisconnect:
         pass
