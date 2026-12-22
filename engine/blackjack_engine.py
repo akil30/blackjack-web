@@ -109,7 +109,7 @@ def split_into_play_groups(cards: List[dict]) -> Optional[List[List[dict]]]:
 
 
 def active_players_in_round(state: dict) -> List[dict]:
-    return [p for p in state["players"] if not p["isEliminated"] and not p["isSafeThisRound"]]
+    return [p for p in state["players"] if not p["isEliminated"] and not p["isSafeThisRound"] and p.get("relayStatus", "active") == "active"]
 
 
 def surviving_players(state: dict) -> List[dict]:
@@ -272,6 +272,11 @@ def start_new_match(
     rng: Optional[random.Random] = None,
 ) -> dict:
     rng = rng or random.Random()
+    relay = config.get("matchFormat") == "RELAY"
+    if relay:
+        if len(players_meta) not in (4, 6, 8):
+            raise ValueError("Relay requires 4, 6 or 8 players")
+        config = dict(config, teamMode=True, sharedHands=False, specialPowers=False)
     t_count = _team_count_for(len(players_meta), config)
     players = [
         {
@@ -291,7 +296,11 @@ def start_new_match(
         }
         for idx, p in enumerate(players_meta)
     ]
-    starter = rng.randrange(len(players))
+    if relay:
+        for i, seat in enumerate(players):
+            seat.update(leg=i // t_count + 1, relayStatus="active" if i < t_count else "waiting",
+                        turns=0, pickups=0, blocks=0, stack=0)
+    starter = rng.randrange(t_count if relay else len(players))
     return _deal_round(config, players, round_number=1, starter_index=starter, rng=rng)
 
 
@@ -327,7 +336,7 @@ def _deal_round(
 ) -> dict:
     shared = bool(config.get("sharedHands") and _team_count_for(len(players), config))
     config = dict(config, sharedHands=shared,
-                  suggestions=bool(shared and config.get("suggestions")))
+                  suggestions=bool((shared or config.get("matchFormat") == "RELAY") and config.get("suggestions")))
     team_hands = {}
     deck = standard_deck()
     # Keep the match deck consistent through Knockout eliminations.
@@ -489,7 +498,7 @@ def get_playable_first_card_ids(state: dict, player_index: int) -> List[str]:
 def call_knocking(state: dict, player_index: int) -> dict:
     if state["phase"] != "PLAYING":
         return state
-    if state["config"].get("sharedHands") and player_index != state["currentPlayerIndex"]:
+    if (state["config"].get("sharedHands") or state["config"].get("matchFormat") == "RELAY") and player_index != state["currentPlayerIndex"]:
         return state
     if not (0 <= player_index < len(state["players"])):
         return state
@@ -990,6 +999,26 @@ def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
     state["eventCounter"] = ev_id
     fmt = state["config"]["matchFormat"]
 
+    if fmt == "RELAY":
+        winner["relayStatus"] = "finished"
+        state["roundWinnerIds"].append(winner["id"])
+        team = [p for p in state["players"] if p["teamId"] == winner["teamId"]]
+        incoming = next((p for p in team if p["relayStatus"] == "waiting"), None)
+        name = TEAM_NAMES[winner["teamId"]]
+        if incoming is None:
+            for p in team:
+                p["points"] += 1
+            state.update(phase="MATCH_OVER", matchWinnerId=winner["id"], matchWinnerTeamId=winner["teamId"])
+            state["lastEvent"] = dict(id=ev_id, type="WIN", title=name.upper()+" WINS!",
+                                      subtitle=winner["name"]+" finished the final leg")
+            return state
+        incoming["relayStatus"] = "active"
+        message = f"{winner['name']} → {incoming['name']} · {name} · {winner['leg']}/{len(team)} finished"
+        state["lastEvent"] = dict(id=ev_id, type="BATON", title="BATON PASSED!", subtitle=message,
+                                  incomingId=incoming["id"])
+        state["recentMoves"] = _append_move(state["recentMoves"], message)
+        return _advance_turn(state)
+
     if fmt == "QUICK_GAME":
         win_team = winner.get("teamId")
         if win_team is not None:
@@ -1395,6 +1424,9 @@ def next_player_index(state: dict) -> Optional[int]:
     players = state["players"]
     idx = state["currentPlayerIndex"]
     cur = players[idx]
+    if state["config"]["matchFormat"] == "RELAY":
+        runners = {p["teamId"]: i for i,p in enumerate(players) if p["relayStatus"] == "active"}
+        return runners[(cur["teamId"] + state["direction"]) % len(runners)]
     if cur.get("extraTurns", 0) and not cur["isEliminated"] and not cur["isSafeThisRound"]:
         return idx
     frozen = [p.get("frozenTurns", 0) for p in players]
@@ -1410,6 +1442,10 @@ def next_player_index(state: dict) -> Optional[int]:
 
 
 def _advance_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
+    if state["config"]["matchFormat"] == "RELAY":
+        state["currentPlayerIndex"] = next_player_index(state)
+        state["turnNumber"] += 1
+        return state
     if not active_players_in_round(state):
         return state
     cur = state["players"][state["currentPlayerIndex"]]

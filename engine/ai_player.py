@@ -5,7 +5,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 from .blackjack_engine import (
     SUITS,
-    active_players_in_round,
+    active_players_in_round, next_player_index,
     can_play_cards,
     can_win_in_one_turn,
     is_black_jack,
@@ -15,6 +15,8 @@ from .blackjack_engine import (
 
 
 def _find_next_active_player(state: dict) -> Optional[dict]:
+    if state["config"]["matchFormat"] == "RELAY":
+        return state["players"][next_player_index(state)]
     total = len(state["players"])
     idx = state["currentPlayerIndex"]
     for _ in range(total):
