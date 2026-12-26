@@ -282,7 +282,7 @@
     const room = state.room;
     if (!room || !room.inGame || !room.turnDeadlineMs) return null;
     const nowSynced = Date.now() + state.clockOffsetMs;
-    return Math.max(0, Math.ceil((room.turnDeadlineMs - nowSynced) / 1000));
+    return Math.max(0, Math.ceil((room.turnDeadlineMs - Math.max(nowSynced, room.gameState?.scene?.end || 0)) / 1000));
   }
 
   function formatTimerLabel(secs) {
@@ -574,6 +574,11 @@
           }
         }
 
+        if (gs?.scene && gs.scene.end > data.serverNowMs && (state.fxEnabled || gs.scene.kind !== "win")) {
+          clearTimeout(popupTimer);
+          state.activePopup = null;
+          pendingFx = null;
+        }
         // Turn-Alert Chime & Gentle Buzz when it becomes YOUR turn
         const isMyTurnNow = Boolean(
           data.inGame && gs && gs.phase === "PLAYING" &&
@@ -1526,6 +1531,7 @@
         <div class="modal-card">
           <div class="${isMatchOver && state.fxEnabled ? "winner-glow-title" : ""}" style="${isMatchOver && state.fxEnabled ? "" : "font-size:22px;font-weight:900;color:var(--accent);text-align:center;"}">${escapeHtml(title)}</div>
 
+          ${isMatchOver && gs.scene?.cards?.length ? '<button class="btn btn-ghost" id="watch-finish">↻ Watch winning play</button>' : ""}
           ${awards.length ? `
             <div class="section-label">Match Awards</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:6px;">
@@ -1644,6 +1650,7 @@
   }
 
   function bindEvents() {
+    document.getElementById("watch-finish")?.addEventListener("click", () => tableAnimations.replay(state.room.gameState));
     const byId = (id) => document.getElementById(id);
 
     for (const id of ["room-menu","end-room","close-room"]) byId(id)?.addEventListener("click",()=>{
@@ -2115,6 +2122,7 @@
     bindEvents();
     paintTeamView();
     runPendingFx();
+    tableAnimations.sync(state.room?.gameState, state.clockOffsetMs, state.fxEnabled, launchConfetti);
   }
 
   window.addEventListener("resize", () => { if (state.room?.inGame) render(); });
