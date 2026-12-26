@@ -143,6 +143,22 @@ class Room:
             return
         if prev_state and new_state is not prev_state and new_state["config"]["matchFormat"] == "RELAY":
             record_leg(prev_state, new_state)
+        # Keep a common start time even when a viewer reconnects mid-effect.
+        if prev_state is None or new_state is not prev_state:
+            now = int(time.time() * 1000)
+            if prev_state is None:
+                new_state["scene"] = dict(kind="deal", start=now, end=now+4500)
+            elif (prev_state["awaitingSuitChoice"] and not new_state["awaitingSuitChoice"]
+                  and (new_state.get("lastEvent") or {}).get("type") == "SUIT_CHANGE"):
+                new_state["scene"] = dict(kind="ace", start=now, end=now+1770)
+            elif new_state["phase"] == "MATCH_OVER" and prev_state["phase"] == "PLAYING":
+                # Bots may have shown intermediate frames. Use the authoritative piles.
+                before = prev_state["discardPile"]
+                cards = new_state["discardPile"][len(before):]
+                new_state["scene"] = dict(kind="win", start=now, end=now+6500,
+                                          cards=cards, prior=before[-1] if before else None) if cards else None
+            else:
+                new_state["scene"] = None
         # Track peak hand size for Comeback Kid award
         for p in new_state["players"]:
             name = p["name"]
@@ -350,6 +366,7 @@ class Room:
             "teamView": self.team_view(viewer_id),
             "players": projected_players,
             "drawPileCount": len(st["drawPile"]),
+            "scene": st.get("scene"),
             "discardTop": st["discardPile"][-1] if st["discardPile"] else None,
             "discardPrev": st["discardPile"][-2] if len(st["discardPile"]) >= 2 else None,
             "discardCount": len(st["discardPile"]),
@@ -484,16 +501,19 @@ def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
     if not st or st["phase"] != "PLAYING":
         return
     cur = st["players"][st["currentPlayerIndex"]]
+    hold = max(0, (st.get("scene") or {}).get("end", 0) - int(time.time()*1000))
+    room.turn_started_ms += hold
     if cur["isAi"]:
+        extra_buffer = max(extra_buffer, hold / 1000)
         room.ai_task = asyncio.create_task(_run_ai_turn(room, extra_buffer))
     else:
         timer_sec = int(st["config"].get("turnTimerSeconds", 0) or 0)
         if timer_sec >= 5:
-            room.turn_deadline_ms = int(time.time() * 1000) + timer_sec * 1000
-            room.timer_task = asyncio.create_task(_run_turn_timer(room, st["turnNumber"], st["eventCounter"], timer_sec))
+            room.turn_deadline_ms = int(time.time() * 1000) + hold + timer_sec * 1000
+            room.timer_task = asyncio.create_task(_run_turn_timer(room, st["turnNumber"], st["eventCounter"], timer_sec + hold/1000))
 
 
-async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, seconds: int):
+async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, seconds: float):
     try:
         await asyncio.sleep(seconds)
         st = room.game_state
@@ -838,6 +858,9 @@ async def websocket_endpoint(ws: WebSocket):
                     if p_idx < 0:
                         continue
 
+                    if (st.get("scene") or {}).get("end", 0) > time.time()*1000:
+                        await ws.send_json(room.to_lobby_payload(player_id))
+                        continue
                     shared = st["config"]["sharedHands"]
                     if mtype in ("suggest_card", "preview_cards"):
                         await room.update_team_view(p_idx, msg)
