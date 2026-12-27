@@ -12,9 +12,9 @@ function rect(c,x,y,w,h,r,fill,line,lw=1){
 function text(c,s,x,y,size,col,font='system-ui',weight=750){
  c.textAlign='center';c.textBaseline='middle';c.fillStyle=col;c.font=weight+' '+size+'px '+font;c.fillText(s,x,y)
 }
-function card(x,y,w,angle,rank='',s=0,flip=1){
+function card(x,y,w,angle,rank='',s=0,flip=1,lift=0){
  const c=ctx;c.save();c.translate(x,y);c.rotate(angle);c.scale(w/80*Math.max(.025,Math.abs(flip)),w/80)
- c.shadowColor='#10050385';c.shadowBlur=w*.16;c.shadowOffsetY=w*.075
+ c.shadowColor='#10050385';c.shadowBlur=w*(.1+.32*lift);c.shadowOffsetX=w*lift*.31;c.shadowOffsetY=w*(.06+lift*.42)
  rect(c,-40,-57,80,114,9,'#fffdf6','#d4c4ac');c.shadowColor='transparent'
  if(!rank||flip<0){
   rect(c,-36,-53,72,106,6,'#1d3557','#e6b65c',1.8)
@@ -139,7 +139,7 @@ function opening(t,gs){
   if(!targets[j]&&f===1)return
   card(deck.x+(dest.x-deck.x)*q,deck.y+(dest.y-deck.y)*q-b*U*.37,
    deck.w*(1-q)+w*q+b*U*.09,(vertical?Math.PI/2*q:0)+b*(j%2?.21:-.21),
-   face?.rank,suits.indexOf(face?.suit),face?Math.sin((clamp((f-.42)/.58)-.5)*Math.PI):-1)
+   face?.rank,suits.indexOf(face?.suit),face?Math.sin((clamp((f-.42)/.58)-.5)*Math.PI):-1,b)
  })
  if(t<3380)intro(t)
 }
@@ -162,7 +162,7 @@ function finish(t,gs,manual){
   const yy=U*(-1.85*(1-q)+.06*k*k-.12*a)
   const bounce=clamp((clock-i*gap-380)/90)
   c.save();c.translate(xx,yy);c.rotate(k*.13+a*.22*(i%2?1:-1));c.scale(1,1-.12*a)
-  card(0,0,U*(.83+.25*q+.28*a-.045*Math.sin(bounce*Math.PI)),0,cards[i].rank,suits.indexOf(cards[i].suit))
+  card(0,0,U*(.83+.25*q+.28*a-.045*Math.sin(bounce*Math.PI)),0,cards[i].rank,suits.indexOf(cards[i].suit),1,a)
   c.restore()
  }
  if(impact>=0){
@@ -235,6 +235,7 @@ function sync(gs,offset,enabled,done){
  stop()
  const now=Date.now()+offset
  if(now>=scene.end||scene.kind==='win'&&(!enabled||now-scene.start>1200))return
+ if(scene.kind==='win'&&scene.signer){cinema.watch(scene,'win',done);return}
  start(gs,scene.start-offset,enabled,false,scene.kind==='win'?done:null)
 }
 return {sync,replay:gs=>start(gs,Date.now(),true,true)}

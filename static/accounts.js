@@ -54,15 +54,68 @@ const profiles=(()=>{
    $('[name=name]').oninput=show;show()
   }
  }
+ let profileData
+ const marks={HEARTS:'♥',DIAMONDS:'♦',CLUBS:'♣',SPADES:'♠'}
+ const cardName=c=>c.rank+marks[c.suit]
+ function radar(a,b){
+  const names=['Attack','Defence','Strategy','Speed','Finishing','Resilience']
+  const point=(i,r)=>[170+Math.sin(i*Math.PI/3)*r,138-Math.cos(i*Math.PI/3)*r]
+  const poly=(values,colour,alpha)=>'<polygon points="'+values.map((val,i)=>point(i,.91*val).join(',')).join(' ')+'" stroke="'+colour+'" stroke-width="1.6" fill="'+colour+'" fill-opacity="'+alpha+'"/>'
+  let chart=[25,50,75,100].map(n=>poly(Array(6).fill(n),'#ffffff36',.025)).join('')
+  chart+=poly(a.values,'#f7c267',.24)
+  if(b)chart+=poly(b.values,'#7fdfec',.18)
+  chart+=names.map((n,i)=>{
+   const [x,y]=point(i,130)
+   return '<text x="'+x+'" y="'+(y+3)+'" text-anchor="middle" font-size="12" font-weight="bold" fill="#fff6e5">'+n+'<tspan x="'+x+'" dy="15" fill="#ffd381">'+a.values[i]+(b?'<tspan fill="#88e4ff"> / '+b.values[i]+'</tspan>':'')+'</tspan></text>'
+  }).join('')
+  return '<svg viewBox="0 0 340 295" style="width:100%" role="img" aria-label="Player DNA ratings">'+chart+'</svg>'
+ }
+ function fingerprint(other){
+  const {dna,totals:s}=profileData
+  const chances=s.chances||0,missed=s.chokes||0,rate=chances?100*missed/chances:0
+  const label=chances<10?'Title unlocks after 10 qualifying matches':rate<=5?'Ice Cold':rate<=15?'Clinical Finisher':rate<=25?'Slightly Shaky':rate<=40?'Under Pressure':rate<=60?'Professional Bottler':'Bottle Factory'
+  page("Player DNA",`<b style="color:#f7c267">${esc(user.username)} · ${esc(dna.title)}</b>
+   <small>${dna.games} match${dna.games===1?'':'es'} ${dna.games<10?'· Provisional until 10 matches':''}</small>
+   ${other?'<p style="color:#88e4ff">'+esc(other.name)+' · '+esc(other.dna.title)+'</p>':''}
+   ${radar(dna,other?.dna)}
+   <div class="ac-row">${btn("compare","Compare with a friend")}${btn("history","Back")}</div>
+   <div class="ac-item"><b>Choke percentage · ${chances?rate.toFixed(1)+'%':'–'}</b>
+   <p>${missed} loss${missed===1?'':'es'} after a missed match-winning play in ${chances} qualifying match${chances===1?'':'es'}.</p>
+   <small>${label}. Only matches recorded with decision tracking count.</small></div>
+   <details class="ac-item"><summary>How the ratings work</summary><p>Attack measures penalties inflicted per move. Defence uses the share blocked. Strategy measures cards shed per move, speed uses average decision time, and finishing uses conversion of match points. Resilience measures wins after holding at least ten cards.</p><small>Ratings are descriptive, on a 0–100 scale. A rating of 50 is used when data is missing.</small></details>`)
+ }
+ function review(r,back=false){
+  page("My analysis",r?`<small>Private · Round ${r.round} · Turn ${r.turn}</small>
+   <h3>${r.score>=500?'Missed finish':'Biggest trade-off'}</h3>
+   <p>Top card ${esc(r.top)} · ${esc(r.suit)}</p>
+   <div class="ac-item">Your hand<p style="font-size:19px">${esc(r.hand)}</p></div>
+   <div class="ac-item"><b>Your move</b><p>${esc(r.actual)} · ${r.left} left</p>
+   <b style="color:var(--accent)">Legal alternative</b><p>${esc(r.alternative)} · ${r.instead} left</p></div>
+   <p>${esc(r.reason)}</p>
+   ${r.otherReach==null?'':'<small>Of 52 possible ordinary top cards, your remaining hand could finish on '+r.reach+' after a knock. The alternative could finish on '+r.otherReach+'. This comparison ignores stacks and special effects. It is not a win probability.</small>'}`:
+   '<p>No missed finish or clearer card-saving move was recorded for you in this match.</p>')
+  if(back)dialog.insertAdjacentHTML("beforeend",btn("history","Back to profile"))
+ }
+ function album(){
+  const items=profileData.collection
+  const unique=new Set(items.map(x=>cardName(x.card))).size
+  page("Signed cards",`<div class="ac-row"><b>${unique} distinct cards · ${items.length} finishes</b>${btn("history","Back")}</div>
+   <p>Your final cards, in winning order. Tap a card to watch the signature.</p>
+   <div class="ac-album">${items.map((item,i)=>`<button data-ac="album${i}"><strong style="color:${['HEARTS','DIAMONDS'].includes(item.card.suit)?'#af1b31':'#1c2432'}">${cardName(item.card)}</strong><em>${esc(item.signer)}</em><small>${date(item.finished).split(',')[0]}</small></button>`).join('')||'<p>Finish a winning match to sign your first card.</p>'}</div>`)
+ }
+
+
  function stats(data){
+  profileData=data
   history=data.matches
   const s=data.totals, values=[["Matches",s.matches],["Wins",s.wins],["Win rate",s.matches?Math.round(s.wins*100/s.matches)+"%":"–"],["Win streak",s.streak],["Best streak",s.bestStreak],["Cards played",s.played],["Biggest stack",s.peakStack],["Cards picked up",s.pickedUp],["Largest pickup",s.peakPickup],["Inflicted",s.inflicted],["Blocks",s.blocks],["Best finish",s.peakFinish],["Biggest hand",s.peakHand],["Forgot to knock",s.forgot],["Relay passes",s.batons]]
   page(badge(),`<div class="ac-row">${btn("profile","Edit profile")}${user.is_owner?"":btn("link","Link device")}</div>
+  <div class="ac-row" style="margin-top:10px">${btn("dna","Player DNA","gold")}${btn("collection","Signed cards · "+data.collection.length)}</div>
   <div class="ac-stats">${values.map(([k,v])=>`<div><b>${v||0}</b>${k}</div>`).join("")}</div>
   <details class="ac-item"><summary>More statistics</summary>
   ${[["Losses",s.matches-s.wins],["Cards received as penalties",s.received],["Penalties saved",s.saved],["Stacks extended",s.stacked],["Largest combination",s.peakCombo],["Largest hand in a win",s.peakComeback],["Missed turns",s.skips],["Timeouts",s.timeouts],["Wrong plays",s.mistakes],["Average move",s.turns?(s.turnMs/s.turns/1000).toFixed(1)+"s":"–"],["Black Jacks",s.blackJacks],["Red Jacks",s.redJacks],...["♠SPADES","♥HEARTS","♦DIAMONDS","♣CLUBS"].map(x=>["Chose "+x[0],s["chose"+x.slice(1)]])].map(([k,v])=>`<p class="ac-row">${k}<b>${v||0}</b></p>`).join("")}
   <small>Cards played by rank</small><p>${["A",2,3,4,5,6,7,8,9,10,"J","Q","K"].map(r=>r+" × "+(s["rank"+r]||0)).join(" · ")}</p></details>
-  <h3>Recent matches</h3>${history.map((m,i)=>`<div class="ac-item"><b>${m.won?"Victory":"Defeat"} · ${esc(m.winner)} won</b><small>${esc(m.mode.replaceAll("_"," "))} · ${date(m.finished)}</small><p>${m.roster.map(p=>esc(p.name)).join(" · ")}</p>${m.replay?.cards?.length?btn("play"+i,"↻ Winning play"):""}</div>`).join("")||"<p>Finish a match to see it here.</p>"}
+  <h3>Recent matches</h3>${history.map((m,i)=>`<div class="ac-item"><b>${m.won?"Victory":"Defeat"} · ${esc(m.winner)} won</b><small>${esc(m.mode.replaceAll("_"," "))} · ${date(m.finished)}</small><p>${m.roster.map(p=>esc(p.name)).join(" · ")}</p><div class="ac-row">${m.replay?.reel?.length?btn("reel"+i,"Highlights")+btn("photo"+i,"Photo finish")+btn("review"+i,"My analysis"):""}</div>${m.replay?.cards?.length?btn("play"+i,"↻ Winning play"):""}</div>`).join("")||"<p>Finish a match to see it here.</p>"}
   <div class="ac-row">${btn("logout","Sign out")}${btn("signoutAll","Forget all devices","link")}</div>`)
  }
  function admin(data){
@@ -109,6 +162,25 @@ const profiles=(()=>{
   run(async()=>{
    if(["login","register","request","reset","profile","owner"].includes(id))return form(id)
    if(id==="history")return stats(await api(id))
+   if(id==="dna")return fingerprint()
+   if(id==="compare"){
+    const name=prompt("Friend’s username")
+    if(name)return fingerprint(await api("compare",{name}))
+    return
+   }
+   if(id==="collection")return album()
+   if(id.startsWith("album")){
+    const item=profileData.collection[Number(id.slice(5))]
+    dialog.close()
+    return cinema.watch({...item,title:item.signer},"sign",()=>album())
+   }
+   if(id.startsWith("review"))return review(history[Number(id.slice(6))].metrics._review,true)
+   if(id.startsWith("reel")||id.startsWith("photo")){
+    const k=id.startsWith("reel")?"reel":"photo"
+    const m=history[Number(id.slice(k.length))]
+    dialog.close()
+    return cinema.watch(m.replay,k,()=>stats(profileData))
+   }
    if(id.startsWith("play")){
     const m=history[Number(id.slice(4))]
     dialog.close()
@@ -138,7 +210,7 @@ const profiles=(()=>{
   })
  }
  dialog.onclick=click
- return {get user(){return user},strip,bind(){document.querySelectorAll("#app [data-ac]").forEach(b=>b.onclick=click)},
+ return {review,get user(){return user},strip,bind(){document.querySelectorAll("#app [data-ac]").forEach(b=>b.onclick=click)},
  async init(cb){
   try{const r=await api("me");user=r.profile;registration=r.registration;offline=r.offline}
   catch{offline=true}

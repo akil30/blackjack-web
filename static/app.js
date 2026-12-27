@@ -428,6 +428,13 @@
     ws.onmessage = (ev) => {
       if (state.ws !== ws) return;
       const data = JSON.parse(ev.data);
+      if(data.type==="rejected"){
+        clearTimeout(pendingTimer);state.actionPending=false
+        state.selectedIds=[];state.knockArmed=false
+        showToast(data.penalty?"Invalid play · penalty applied":"Invalid play")
+        if(state.fxEnabled)cinema.rejected(data.cards)
+        return
+      }
       if (data.type === "removed") {
         resetRoom();
         if (data.kicked) showToast("The host removed you from this room.");
@@ -502,7 +509,7 @@
         if (gs && gs.lastEvent && gs.lastEvent.id > state.lastEventIdSeen) {
           state.lastEventIdSeen = gs.lastEvent.id;
           const ev = gs.lastEvent;
-          window.soundFX.playForPopup(ev.type, gs.pendingDrawCount || 0);
+          if(ev.type!=="KNOCKING" || !state.fxEnabled)window.soundFX.playForPopup(ev.type, gs.pendingDrawCount || 0);
           if (ev.type !== "INFO") {
             state.activePopup = ev;
             clearTimeout(popupTimer);
@@ -527,7 +534,7 @@
           // Queue dramatic client-side FX (runs cleanly after render)
           if (state.fxEnabled) {
             const fx = {};
-            if (slideFrom) fx.slideFrom = slideFrom;
+
             if (gs.lastActionKind === "PLAY" && (gs.lastPlayCount || 0) >= 2 && ev.type !== "WIN") {
               fx.comboCount = gs.lastPlayCount;
               window.soundFX.playCombo();
@@ -601,7 +608,9 @@
         if (data.hasReactedThisRound) {
           state.showReactionTray = false;
         }
+        if(!gs||gs.phase!==prevRoom?.gameState?.phase||gs.roundNumber!==prevRoom?.gameState?.roundNumber)cinema.end()
         render();
+        if(state.fxEnabled)cinema.live(prevRoom?.gameState,gs,data.viewerId)
       }
     };
 
@@ -643,6 +652,7 @@
   });
 
   function resetRoom() {
+    cinema.end()
     state.room = null;
     state.lastRoomCode = "";
     state.showRoom = state.showPowerModal = state.showRecent = false;
@@ -1533,6 +1543,11 @@
           <div class="${isMatchOver && state.fxEnabled ? "winner-glow-title" : ""}" style="${isMatchOver && state.fxEnabled ? "" : "font-size:22px;font-weight:900;color:var(--accent);text-align:center;"}">${escapeHtml(title)}</div>
 
           ${isMatchOver && gs.scene?.cards?.length ? '<button class="btn btn-ghost" id="watch-finish">↻ Watch winning play</button>' : ""}
+          ${isMatchOver&&gs.scene?.signer?`<div class="ac-row">
+           <button class="ac-btn gold" id="reel">Highlights</button>
+           <button class="ac-btn" id="photo">Photo finish</button>
+           <button class="ac-btn" id="sign">Signed card</button>
+           ${room.watching?"":'<button class="ac-btn" id="review">My analysis</button>'}</div>`:""}
           ${awards.length ? `
             <div class="section-label">Match Awards</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:6px;">
@@ -1651,6 +1666,9 @@
   }
 
   function bindEvents() {
+    for(const mode of ["photo","sign","reel"])document.getElementById(mode)?.addEventListener("click",()=>cinema.watch(state.room.gameState.scene,mode))
+    document.getElementById("review")?.addEventListener("click",()=>profiles.review(state.room.gameState.analysis))
+
     document.getElementById("watch-finish")?.addEventListener("click", () => tableAnimations.replay(state.room.gameState));
     const byId = (id) => document.getElementById(id);
 

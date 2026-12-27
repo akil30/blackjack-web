@@ -32,3 +32,21 @@
 .ac-msg:empty{display:none}
 #input-name[hidden],.section-label[hidden]{display:none!important}
 @media(max-width:400px){.ac-btn{padding:9px 8px;font-size:12px}.profile-sheet{padding:15px}.ac-row{gap:5px}}
+
+.cinema,.fist-layer{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:100010}
+.fist-layer{z-index:100011}
+.cinema.movie{background:#190e0c;pointer-events:auto;touch-action:none}
+.cinema:not(.movie) .cinema-bar{display:none}
+.cinema-bar{position:absolute;bottom:max(7px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:7px;max-width:95vw;width:min(540px,94vw);background:#1a0e0bea;border:1px solid #c4975366;border-radius:16px;padding:6px}
+.cinema-bar input{flex:1;min-width:0;accent-color:#edbe73}
+.cinema-bar button,.cinema-bar select{cursor:pointer;background:#3c261d;border:1px solid #b78556;color:#fbe1b3;padding:7px 10px;border-radius:10px;font:650 13px system-ui}
+.cinema-bar button:last-child{background:#ffce83;color:#21130a}
+.ac-album{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.ac-album button{display:grid;place-items:center;min-width:0;gap:12px;padding:12px 3px;border:2px solid #dcb667;border-radius:10px;background:linear-gradient(132deg,#fff,#fff0d6);cursor:pointer}
+.ac-album strong{font:700 25px Georgia}
+.ac-album em{font:italic 700 15px Georgia;color:#995812;transform:rotate(-12deg);overflow-wrap:anywhere;max-width:100%}
+.ac-album small{color:#534235;font-size:10px}
+.ac-item .ac-row{margin:8px 0}
+.profile-sheet svg polygon{transform-origin:170px 138px;animation:dna-rise .55s ease-out}
+@keyframes dna-rise{from{transform:scale(.1);opacity:0}}
+@media(max-height:550px){.cinema.movie canvas{height:calc(100% - 56px)!important}}
