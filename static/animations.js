@@ -24,10 +24,7 @@ function card(x,y,w,angle,rank='',s=0,flip=1,lift=0){
   c.rotate(Math.PI/4);rect(c,-14,-14,28,28,2,'#142a46','#ebc076',1.5);c.rotate(-Math.PI/4)
   text(c,'♠',0,0,23,'#f5cd8b','Georgia',400)
  }else{
-  let color=s%2?'#ce2335':'#171c26'
-  for(let i=0;i<2;i++){text(c,rank,-27,-43,19,color);text(c,symbols[s],-27,-25,19,color,'Georgia',400);c.rotate(Math.PI)}
-  if(rank==='A')text(c,symbols[s],0,0,62,color,'Georgia',400)
-  else {text(c,rank,0,-8,30,color);text(c,symbols[s],0,17,25,color,'Georgia',400)}
+  c.drawImage(cinema.face(rank,s),-40,-57,80,114)
  }
  c.restore()
 }

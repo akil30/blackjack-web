@@ -102,8 +102,7 @@ function face(rank,s){
  let key=rank+':'+s
  if(faces.has(key))return faces.get(key)
  const el=document.createElement('canvas');el.width=360;el.height=513;const c=el.getContext('2d');c.scale(4.5,4.5);c.translate(40,57)
- const paper=c.createLinearGradient(-40,-50,30,56);paper.addColorStop(0,'#fff9e8');paper.addColorStop(.48,'#fffffc');paper.addColorStop(1,'#eddcc1')
- rect(c,-40,-57,80,114,7,paper,'#cdad82',1)
+ rect(c,-40,-57,80,114,12,'#FCFBF7','#00000038',1.5)
  if(!rank){
   rect(c,-36,-53,72,106,5,'#142743','#b58e53')
   c.save();c.clip();c.strokeStyle='#b9d8fc33';c.lineWidth=.5
@@ -113,17 +112,17 @@ function face(rank,s){
   c.rotate(Math.PI/4);rect(c,-17,-17,34,34,3,'#182b43','#edc182',1.3);c.rotate(-Math.PI/4)
   text(c,'♠',0,0,28,gold,'Georgia',400)
  }else{
-  const color=s%2?red:ink
-  for(let i=0;i<2;i++){text(c,rank,-29,-43,rank==='10'?13:18,color,'Georgia');text(c,symbols[s],-29,-27,16,color,'Georgia',400);c.rotate(Math.PI)}
-  if(rank==='A')text(c,symbols[s],0,0,58,color,'Georgia',400)
-  else if(Number(rank)){
-   const n=Number(rank),cols=n<4?1:2,m=Math.floor(n/cols)
-   for(let j=0;j<m;j++)for(let i=0;i<cols;i++){c.save();c.translate(cols===1?0:i?13:-13,-34+68*j/(m-1));if(j>(m-1)/2)c.rotate(Math.PI);text(c,symbols[s],0,0,n>=9?16:21,color,'Georgia',400);c.restore()}
-   if(cols===2&&n%2)text(c,symbols[s],0,n===7?-17:0,20,color,'Georgia',400)
-  }else{
-   rect(c,-20,-41,40,82,2,'#f1e5ce','#bc924d')
-   for(let j=0;j<2;j++){c.fillStyle=color;c.beginPath();c.moveTo(-15,-35);c.lineTo(-8,-29);c.lineTo(0,-38);c.lineTo(8,-29);c.lineTo(15,-35);c.lineTo(12,-22);c.lineTo(-12,-22);c.fill();text(c,'✦',0,-28,10,gold,'Georgia');c.rotate(Math.PI)}
-   text(c,rank,0,0,37,color,'Georgia')
+  const color=s%2?'#D62828':'#141821'
+  const font=getComputedStyle(document.body).fontFamily
+  for(let i=0;i<2;i++){
+   text(c,rank,-27,-43,rank==='10'?14:16,color,font,900)
+   text(c,symbols[s],-27,-29,14,color,font,900)
+   c.rotate(Math.PI)
+  }
+  if(rank==='A')text(c,symbols[s],0,0,37,color,font,900)
+  else{
+   text(c,rank,0,-8,26,color,font,900)
+   text(c,symbols[s],0,13,17,color,font,900)
   }
  }
  faces.set(key,el);return el
@@ -202,13 +201,14 @@ const lengthSum=strokes.reduce((v,e)=>v+e.l,0)
 function autograph(t){
  const last=story.cards.at(-1)
  const c=ctx,p=O(t/570),stamp=clamp((t-2150)/330)
- if(p<1)fly(story.cards,story.prior,1400)
+ const row=spread(story.cards.length)
+ if(p<1)fly(story.cards,story.prior,1400,true,0,true)
  shade(.66*p)
- const x=X+1.07*U*(1-p),y=Y-.12*U,w=U*(1.09+1.95*p)
- card(x,y,w,(1-p)*.19-.07*p,last.rank,suits.indexOf(last.suit),0)
+ const x=X+row*1.25*U*(1-p),y=Y-.12*U*p,w=U*(1.35+1.69*p)
+ card(x,y,w,(1-p)*row*.12-.07*p,last.rank,suits.indexOf(last.suit),0)
  if(p===1){
   tag('WINNING CARD',Y-2.98*U)
-  c.save();c.translate(x,y);c.rotate(-.35);c.scale(w/224,w/224);c.translate(-105,-39)
+  c.save();c.translate(x+w*.055,y-w*.35);c.rotate(-.21);c.scale(w/276,w/276);c.translate(-105,-39)
   const gradient=c.createLinearGradient(0,0,0,75)
   ;['#ffeb8e','#c6890a','#ffde65','#fff7b3','#c57c03'].forEach((v,i)=>gradient.addColorStop(i/4,v))
   let remain=lengthSum*clamp((t-550)/1470)
@@ -243,7 +243,7 @@ function autograph(t){
   c.restore()
  }
  if(stamp>0){
-  c.save();c.translate(X,Y+1.25*U);c.rotate(-.07)
+  c.save();c.translate(X-.13*U,Y+1.25*U);c.rotate(-.07);c.scale(.85,.85)
   const k=1+.53*(1-O(stamp));c.scale(k,k);c.globalAlpha=O(stamp)
   rect(c,-1.07*U,-.26*U,2.14*U,.52*U,.055*U,'#fff2d5','#985606',2)
   label('MATCH WINNER',0,.22,'#8d4d06',false,0)
@@ -275,7 +275,66 @@ function dimensions(){
  canvas.width=Math.round(W*scale);canvas.height=Math.round(H*scale)
  ctx.setTransform(scale,0,0,scale,0,0);wood()
 }
+// The server already advanced. Keep the old face on screen across UI redraws.
+let landing=null
+function hold(gs){
+ if(!landing)return
+ if(gs?.discardTop?.id!==landing.id){settle();return}
+ const slot=document.querySelector('#pile-discard')
+ if(!slot||slot.firstElementChild===landing.shown)return
+ landing.target=slot.firstElementChild
+ slot.replaceChildren(landing.shown)
+}
+function settle(){
+ if(!landing)return
+ const {shown,target,moving}=landing
+ landing=null
+ if(shown.isConnected&&target)shown.replaceWith(target)
+ moving.forEach(node=>node.remove())
+}
+function playFlight(old,gs,cards,seat,origins,makeCard){
+ if(full||!cards.length||!old.discardTop)return
+ end()
+ const slot=document.querySelector('#pile-discard')
+ const target=slot?.firstElementChild
+ if(!target)return
+ const dest=point(target),width=target.offsetWidth
+ const pile=c=>{
+  const box=document.createElement('div')
+  box.innerHTML=makeCard(c,{pile:true,style:'transform:rotate(8deg)'})
+  return box.firstElementChild
+ }
+ const run=landing={id:gs.discardTop.id,shown:pile(old.discardTop),target,moving:[]}
+ hold(gs)
+ const gap=Math.min(75,310/cards.length)
+ cards.forEach((c,i)=>{
+  const from=origins.get(String(c.id))||seat
+  const el=pile(c)
+  el.classList.add('played-flight')
+  el.style.cssText='position:fixed;pointer-events:none;z-index:9998;transition:none;top:0;left:0'
+  document.body.appendChild(el)
+  run.moving.push(el)
+  const frames=[]
+  for(let k=0;k<=24;k++){
+   const p=S(k/24),lift=Math.sin(Math.PI*p)
+   const x=from.x+(dest.x-from.x)*p,y=from.y+(dest.y-from.y)*p-32*lift
+   const scale=(from.w/width*(1-p)+p)*(1+.13*lift)
+   frames.push({transform:'translate('+x+'px,'+y+'px) translate(-50%,-50%) rotate('+(8*p+10*lift)+'deg) scale('+scale+')',
+    boxShadow:(lift*16)+'px '+(4+lift*18)+'px '+(10+lift*15)+'px rgba(0,0,0,.35)'})
+  }
+  const motion=el.animate(frames,{duration:310,delay:i*gap,fill:'both'})
+  motion.onfinish=()=>{
+   if(landing!==run)return
+   el.remove()
+   if(i===cards.length-1){settle();return}
+   const next=pile(c)
+   run.shown.replaceWith(next)
+   run.shown=next
+  }
+ })
+}
 function end(complete=false){
+ settle()
  cancelAnimationFrame(frame)
  for(const el of hidden)el.style.visibility=''
  hidden=[]
@@ -299,11 +358,13 @@ function fit(s,y,f=.28,col=cream,x=X,width=5.8*U){
 function paint(c,x,y,w,a=0,z=0,b=0){
  card(x,y,w,a,c?.rank||'',suits.indexOf(c?.suit),z,b)
 }
-function fly(cards,prior,t,slow=false,offset=0){
+function spread(n){return Math.min(.54*(n-1),3)/2}
+function fly(cards,prior,t,slow=false,offset=0,liftLast=false){
  const n=cards.length,gap=Math.min(145,550/Math.max(1,n-1)),k=slow?1.25:1
- const space=Math.min(.54,3/Math.max(1,n-1)),row=space*(n-1)/2
+ const row=spread(n),space=2*row/Math.max(1,n-1)
  if(prior)paint(prior,X-row*U*k,Y+offset,U*k,-.07)
  for(let i=0;i<n;i++){
+  if(liftLast&&i===n-1)break
   const d=t-i*gap,q=S(d/350),f=Math.sin(q*Math.PI),j=i*space-row
   paint(cards[i],X+U*k*j,Y+offset+U*k*(1-q)*1.93,U*k*(.84+q*.24),j*.12+.19*f,.87*f,.36*f)
  }
@@ -479,7 +540,7 @@ function flight(list,returning=false){
    const y=a.y+(b.y-a.y)*p-U*.23*h
    const w=a.w+(b.w-a.w)*p
    if(returning&&time>235&&time<535)ring(x,y,U*.85,1-clamp((time-235)/300),'#ff533f',5)
-   if(time>=0||returning)paint(draw&&p<.65?null:c,x,y,w,TAU*turn+.14*p+.19*h,z,.45*h)
+   if((time>=0&&p<1)||returning)paint(draw&&p<.65?null:c,x,y,w,TAU*turn+.14*p+.19*h,z,.45*h)
    if(!returning&&p===1&&el&&draw)el.style.visibility=''
   })
   frame=requestAnimationFrame(move)
@@ -489,7 +550,7 @@ function flight(list,returning=false){
 function rejected(cards){
  flight(cards.map(c=>({c,el:document.querySelector('[data-card-id="'+CSS.escape(c.id)+'"]')})).filter(v=>v.el),true)
 }
-function live(old,gs,viewer){
+function live(old,gs,viewer,origins,makeCard){
  if(!old||!gs||old.phase!=='PLAYING'||gs.phase!=='PLAYING'||gs.roundNumber!==old.roundNumber||gs.eventCounter<=old.eventCounter)return
  const actor=gs.players.find(p=>p.id===gs.lastActorId),prior=old.players.find(p=>p.id===gs.lastActorId)
  if(!actor||!prior)return
@@ -499,7 +560,7 @@ function live(old,gs,viewer){
  const seat=point(el);seat.w=point(document.querySelector('#pile-draw .card')).w
  if(gs.lastActionKind==='PLAY'){
   const count=gs.discardCount-old.discardCount
-  if(count>0)flight((gs.playedCards||gs.lastFiveCards).slice(-count).map(c=>({c,seat})))
+  if(count>0)playFlight(old,gs,(gs.playedCards?.length?gs.playedCards:gs.lastFiveCards).slice(-count),seat,origins,makeCard)
  }else if(gs.lastActionKind==='DRAW'&&gs.lastEvent?.type!=='WRONG_CARD_PENALTY'){
   const n=actor.cardCount-prior.cardCount
   if(n<1)return
@@ -509,5 +570,5 @@ function live(old,gs,viewer){
   }else flight(Array.from({length:Math.min(n,30)},()=>({draw:true,seat})))
  }
 }
-return {watch,live,rejected,end, get open(){return full}}
+return {watch,live,rejected,end,hold,face,point, get open(){return full}}
 })()

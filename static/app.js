@@ -609,8 +609,12 @@
           state.showReactionTray = false;
         }
         if(!gs||gs.phase!==prevRoom?.gameState?.phase||gs.roundNumber!==prevRoom?.gameState?.roundNumber)cinema.end()
+        const origins=new Map()
+        if(state.fxEnabled&&gs?.lastActionKind==='PLAY'&&gs.lastActorId===data.viewerId){
+          document.querySelectorAll('[data-card-id]').forEach(el=>origins.set(el.dataset.cardId,cinema.point(el)))
+        }
         render();
-        if(state.fxEnabled)cinema.live(prevRoom?.gameState,gs,data.viewerId)
+        if(state.fxEnabled)cinema.live(prevRoom?.gameState,gs,data.viewerId,origins,renderCardHTML)
       }
     };
 
@@ -2135,6 +2139,7 @@
     const scroll = root.querySelector(".screen-scroll")?.scrollTop || 0;
     const menuScroll = root.querySelector(".room-menu .modal-card")?.scrollTop || 0;
     root.innerHTML = html;
+    cinema.hold(state.room?.gameState);
     if (scroll && state.room) root.querySelector(".screen-scroll")?.scrollTo(0,scroll);
     if (menuScroll) root.querySelector(".room-menu .modal-card")?.scrollTo(0,menuScroll);
     updateTensionOverlay();
