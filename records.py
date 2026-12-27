@@ -4,6 +4,7 @@ import logging
 import time
 from collections import Counter
 import accounts
+import match_notes as notes
 
 pending=set()
 
@@ -29,9 +30,10 @@ class Recorder:
         self.metrics={}
         self.events=[]
         self.done=False
+        self.reviews={}
 
     def update(self,room,old,new,timeout=False):
-        if not accounts.READY or self.done:
+        if self.done:
             return
         people=new["players"]
         for p in people:
@@ -79,7 +81,12 @@ class Recorder:
             if event=="WRONG_CARD_PENALTY":m["mistakes"]+=1
             if action=="SKIP":m["skips"]+=1
             if event=="BATON":m["batons"]+=1
-            self.events.append(dict(round=new["roundNumber"],seat=idx,action=action,event=event,
+            notes.review(self,old,new,idx,cards,action,event,timeout)
+            self.events.append(dict(name=before["name"],turn=old["turnNumber"],priorStack=old["pendingDrawCount"],
+                gain=max(0,delta),final=new["phase"]=="MATCH_OVER",
+                knock=not before["hasKnocked"] and people[idx]["hasKnocked"],
+                chosen=old["awaitingSuitChoice"] and not new["awaitingSuitChoice"],
+                prior=old["discardPile"][-1] if old["discardPile"] else None,round=new["roundNumber"],seat=idx,action=action,event=event,
                 cards=[[c["rank"],c["suit"]] for c in cards],ms=ms,timeout=timeout,
                 suit=new["activeSuit"],hand=len(people[idx]["hand"]),stack=new["pendingDrawCount"]))
         if new["phase"]!="MATCH_OVER":
@@ -89,16 +96,23 @@ class Recorder:
         winner=next((p["name"] for p in people if p["id"]==new["matchWinnerId"]),"Winner")
         title=winner if team is None else "Team "+["Blue","Red","Green","Yellow"][team]
         roster=[dict(name=p["name"],team=p.get("teamId"),bot=p["isAi"],leg=p.get("leg")) for p in people]
+        if new.get("scene") and old:
+            new["scene"].update(signer=winner,title=title,photo=notes.photo_finish(old,new),
+                                reel=notes.reel(self.events))
         results=[]
         for p in people:
             pid=p["id"]
-            if pid not in room.accounts or p["isAi"]:continue
+            if p["isAi"]:continue
             won=p["teamId"]==team if team is not None else pid==new["matchWinnerId"]
             m=self.metrics[pid]
             if pid==new["matchWinnerId"]:
                 m["peakFinish"]=len((new.get("scene") or {}).get("cards",[]))
                 m["peakComeback"]=m["peakHand"]
-            results.append((room.accounts[pid],won,p.get("teamId"),dict(m)))
+            m["chokes"]=int(bool(m["chances"] and not won and m["missedFinishes"]))
+            m["setbacks"]=int(m["peakHand"]>=10)
+            m["comebacks"]=int(won and m["setbacks"])
+            if accounts.READY and pid in room.accounts:
+                results.append((room.accounts[pid],won,p.get("teamId"),dict(m,_review=self.reviews.get(pid))))
         if results:
             mode=new["config"]["matchFormat"]
             if new["config"].get("sharedHands"):mode+=" · Shared"

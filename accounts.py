@@ -1,4 +1,5 @@
 """Account storage. Only the server receives database credentials."""
+from match_notes import dna
 import os, re, time, json, hashlib, hmac, secrets, threading
 from contextlib import contextmanager
 
@@ -196,6 +197,14 @@ def account(data,cookies,ip):
         if action=="profile":
             q("UPDATE bj_players SET avatar=?,colour=? WHERE id=?",avatar,colour,pid)
             return {"ok":True}
+        if action=="compare":
+            if not check_name(name) or limit(q,"compare:"+pid,45,600):
+                return error("Check the name or try again later.")
+            target=q("SELECT id,username,stats_since FROM bj_players WHERE lower(username)=lower(?) AND banned=0",name)
+            if not target:
+                return error("Player not found.")
+            # Only the public six ratings are shared.
+            return {"name":target[0]["username"],"dna":history(q,target[0],public_only=True)}
         if action=="history":
             return history(q,me)
         if not me["is_owner"]:
@@ -240,22 +249,30 @@ def account(data,cookies,ip):
         audit(q,action,name)
         return result
 
-def history(q,p):
+def history(q,p,public_only=False):
     rows=q("""SELECT r.won,r.metrics,m.finished,m.mode,m.winner,m.replay,m.roster
         FROM bj_results r JOIN bj_matches m ON m.id=r.match_id WHERE r.player=? AND m.finished>=?
         ORDER BY m.finished,m.id""",p["id"],p["stats_since"])
     totals=dict(matches=len(rows),wins=0,streak=0,bestStreak=0)
+    collection=[]
     for row in rows:
         totals["wins"]+=row["won"]
         totals["streak"]=totals["streak"]+1 if row["won"] else 0
         totals["bestStreak"]=max(totals["streak"],totals["bestStreak"])
         for key,value in json.loads(row["metrics"]).items():
+            if key.startswith("_"):continue
             old=totals.get(key,0)
             totals[key]=max(value,old) if key.startswith("peak") else value+old
+        if not public_only and row["won"] and json.loads(row["metrics"]).get("peakFinish"):
+            scene=json.loads(row["replay"])
+            if scene and scene.get("cards"):
+                collection.append(dict(card=scene["cards"][-1],finished=row["finished"],mode=row["mode"],
+                    signer=scene.get("signer",p["username"]),cards=scene["cards"],prior=scene.get("prior")))
+    if public_only:return dna(totals)
     for row in rows[-20:]:
         for field in ("replay","metrics","roster"):
             row[field]=json.loads(row[field])
-    return {"totals":totals,"matches":rows[-20:][::-1]}
+    return {"totals":totals,"dna":dna(totals),"collection":collection[::-1],"matches":rows[-20:][::-1]}
 
 def save_match(record):
     mid,started,finished,mode,winner,replay,events,roster,results=record

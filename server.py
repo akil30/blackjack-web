@@ -166,6 +166,8 @@ class Room:
                                           cards=cards, prior=before[-1] if before else None) if cards else None
             else:
                 new_state["scene"] = None
+            new_state["playedCards"] = (new_state["discardPile"][len(prev_state["discardPile"]):]
+                                        if prev_state and new_state.get("lastActionKind") == "PLAY" else [])
         self.recorder.update(self,prev_state,new_state,timeout)
         # Track peak hand size for Comeback Kid award
         for p in new_state["players"]:
@@ -378,6 +380,8 @@ class Room:
             "discardTop": st["discardPile"][-1] if st["discardPile"] else None,
             "discardPrev": st["discardPile"][-2] if len(st["discardPile"]) >= 2 else None,
             "discardCount": len(st["discardPile"]),
+            "analysis": self.recorder.reviews.get(viewer_id) if st["phase"]=="MATCH_OVER" else None,
+            "playedCards": st.get("playedCards", []),
             "lastFiveCards": st["discardPile"][-5:],
             "activeSuit": st["activeSuit"],
             "nextPlayerIndex": next_player_index(st),
@@ -966,7 +970,11 @@ async def websocket_endpoint(ws: WebSocket):
                             is_power = bool(ev and ev.get("type") != "INFO")
                             schedule_turn_handlers(room, extra_buffer=0.65 if is_power else 0.45)
                             await broadcast_room(room)
-                        elif st["config"].get("noAssist", False) or is_wrong_finishing_ace_order(st, p_idx, cards):
+                        else:
+                            penalise=st["config"].get("noAssist", False) or is_wrong_finishing_ace_order(st, p_idx, cards)
+                            await ws.send_json({"type":"rejected","cards":cards,"penalty":penalise})
+                            if not penalise or room.game_state is not st:
+                                continue
                             room.game_state = apply_wrong_card_penalty(st, cards)
                             room.record_turn_metrics(st, room.game_state)
                             schedule_turn_handlers(room, extra_buffer=0.65)
@@ -995,6 +1003,8 @@ async def websocket_endpoint(ws: WebSocket):
 
                     elif mtype == "call_knocking":
                         room.game_state = call_knocking(st, p_idx)
+                        if room.game_state is not st:
+                            room.recorder.update(room,st,room.game_state)
                         await broadcast_room(room)
 
                     elif mtype == "use_power":
