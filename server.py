@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Set
 
 import uvicorn
+import logging
+from fastapi import Request
+from fastapi.responses import JSONResponse
+import accounts
+from records import Recorder
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -72,6 +77,7 @@ class Room:
         self.team_notes = {}
         self.watchers = {}
         self.tokens = {}
+        self.accounts = {}
         self.blocked = set()
         self.host_task = None
         self.config = {
@@ -108,6 +114,7 @@ class Room:
         self._reset_match_metrics()
 
     def _reset_match_metrics(self):
+        self.recorder = Recorder()
         self.biggest_stack: Dict[str, int] = {}
         self.red_jack_cancels: Dict[str, int] = {}
         self.mistakes: Dict[str, int] = {}
@@ -138,7 +145,7 @@ class Room:
             self.game_state["xrayViewerId"] = None
             self.game_state["xrayExpiresMs"] = None
 
-    def record_turn_metrics(self, prev_state: Optional[dict], new_state: dict):
+    def record_turn_metrics(self, prev_state: Optional[dict], new_state: dict, timeout=False):
         if not new_state:
             return
         if prev_state and new_state is not prev_state and new_state["config"]["matchFormat"] == "RELAY":
@@ -159,6 +166,7 @@ class Room:
                                           cards=cards, prior=before[-1] if before else None) if cards else None
             else:
                 new_state["scene"] = None
+        self.recorder.update(self,prev_state,new_state,timeout)
         # Track peak hand size for Comeback Kid award
         for p in new_state["players"]:
             name = p["name"]
@@ -523,7 +531,7 @@ async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, s
             return
         prev = st
         room.game_state = timeout_turn(st)
-        room.record_turn_metrics(prev, room.game_state)
+        room.record_turn_metrics(prev, room.game_state,timeout=True)
         schedule_turn_handlers(room, extra_buffer=0.55)
         await broadcast_room(room)
     except asyncio.CancelledError:
@@ -651,8 +659,56 @@ async def manifest():
     return FileResponse(str(STATIC_DIR / "manifest.json"))
 
 
+
+def same_origin(req):
+    origin=req.headers.get("origin","")
+    return origin in ("https://"+req.headers["host"],"http://"+req.headers["host"]) and (
+        origin.startswith("https://") or req.url.hostname in ("localhost","127.0.0.1"))
+
+@app.post("/api/account")
+async def account_api(request:Request):
+    if not same_origin(request) or request.headers.get("content-type","").split(";")[0]!="application/json":
+        return JSONResponse({"error":"Use the game website."},status_code=403)
+    try:
+        raw=await request.body()
+        if len(raw)>4096:
+            raise ValueError()
+        data=await request.json()
+        if not isinstance(data,dict):
+            raise ValueError()
+    except ValueError:
+        return JSONResponse({"error":"Invalid request."},status_code=400)
+    try:
+        result=await asyncio.to_thread(accounts.account,data,request.cookies,request.client.host if request.client else "unknown")
+    except Exception as exc:
+        logging.error("Account service error (%s)",type(exc).__name__)
+        return JSONResponse({"error":"Profiles temporarily unavailable. Please retry."},status_code=503)
+    revoke=result.pop("_revoke",None)
+    kill=result.pop("_kill",None)
+    if revoke or kill:
+        for room in list(rooms.values()):
+            for pid,sock in list(room.sockets.items()):
+                if (revoke and room.accounts.get(pid)==revoke) or (kill and sock.cookies.get(accounts.COOKIE)==kill):
+                    await remove_member(room,pid)
+                    await broadcast_room(room)
+    tokens=result.pop("_cookies",None)
+    response=JSONResponse(result,headers={"Cache-Control":"no-store"})
+    if tokens:
+        opts=dict(httponly=True,secure=request.url.hostname not in ("localhost","127.0.0.1"),samesite="lax")
+        response.set_cookie(accounts.COOKIE,tokens[0],max_age=30*accounts.DAY if data.get("remember") else None,**opts)
+        response.set_cookie(accounts.DEVICE,tokens[1],max_age=90*accounts.DAY,**opts)
+    elif result.get("clear") or result.get("expired"):
+        response.delete_cookie(accounts.COOKIE)
+        if not result.get("keepDevice") and not result.get("expired"):
+            response.delete_cookie(accounts.DEVICE)
+    return response
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    if not same_origin(ws):
+        await ws.close(code=1008)
+        return
     await ws.accept()
     current_room: Optional[Room] = None
     player_id: Optional[str] = None
@@ -674,15 +730,33 @@ async def websocket_endpoint(ws: WebSocket):
                     await ws.send_json({"type":"error","message":"Refresh the page to join."})
                     continue
 
+                name = str(msg.get("name") or "Player").strip()[:14] or "Player"
+                account_id=""
+                if accounts.READY:
+                    try:
+                        account_id,name=await asyncio.to_thread(accounts.identity,ws.cookies.get(accounts.COOKIE),name)
+                    except Exception:
+                        await ws.send_json({"type":"error","message":"Profile check failed. Try again."})
+                        continue
+                    if account_id is None:
+                        await ws.send_json({"type":"error","message":name})
+                        continue
+                    if account_id:
+                        pid="u_"+account_id
+                        token=accounts.mac("seat:"+account_id)
+                    else:
+                        name="· "+name[:12]
+                elif name.lower()=="eman":
+                    await ws.send_json({"type":"error","message":"Owner name reserved."})
+                    continue
             if mtype == "create_room":
-                pid = str(msg.get("playerId") or "").strip()[:36]
-                name = str(msg.get("name") or "Player 1").strip()[:14] or "Player 1"
                 if not pid:
                     await ws.send_json({"type": "error", "message": "Missing player ID"})
                     continue
                 code = generate_room_code()
                 room = Room(code, pid, name)
                 room.sockets[pid] = ws
+                if account_id: room.accounts[pid]=account_id
                 room.tokens[pid] = token
                 rooms[code] = room
                 current_room = room
@@ -691,8 +765,6 @@ async def websocket_endpoint(ws: WebSocket):
 
             elif mtype == "join_room":
                 code = str(msg.get("roomCode") or "").strip().upper()
-                pid = str(msg.get("playerId") or "").strip()[:36]
-                name = str(msg.get("name") or "Player").strip()[:14] or "Player"
                 room = rooms.get(code)
                 if not room:
                     await ws.send_json({"type": "error", "message": f"Room '{code}' not found."})
@@ -701,6 +773,11 @@ async def websocket_endpoint(ws: WebSocket):
                 if pid in room.blocked or room.tokens.get(pid, token) != token:
                     await ws.send_json({"type":"removed","kicked":True})
                     continue
+                prior=room.sockets.get(pid)
+                if prior and prior is not ws:
+                    room.sockets[pid]=ws
+                    await prior.send_json({"type":"removed","kicked":False})
+                    await prior.close(code=1000)
                 existing = next((s for s in room.seats if s["id"] == pid), None)
                 if existing:
                     existing["connected"] = True
@@ -714,6 +791,7 @@ async def websocket_endpoint(ws: WebSocket):
                 else:
                     room.watchers.pop(pid, None)
                     room.seats.append({"id":pid, "name":name, "connected":True, "isAi":False})
+                if account_id: room.accounts[pid]=account_id
                 room.tokens[pid] = token
                 room.sockets[pid] = ws
                 if room.host_id == pid and room.host_task:

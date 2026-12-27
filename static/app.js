@@ -804,8 +804,9 @@
         <p class="hero-sub">Play live with friends on iPhone, Android & Desktop</p>
 
         <div class="panel">
-          <span class="section-label">Your Name</span>
-          <input class="text-input" id="input-name" maxlength="14" placeholder="Enter your name (e.g. Sam)" value="${escapeHtml(state.playerName)}" />
+          ${profiles.strip()}
+          <span class="section-label" ${profiles.user?"hidden":""}>Your Name</span>
+          <input class="text-input" id="input-name" ${profiles.user?"hidden readonly":""} maxlength="14" placeholder="Enter your name (e.g. Sam)" value="${escapeHtml(state.playerName)}" />
 
           <button class="btn btn-primary btn-full" id="btn-create">▶ CREATE NEW ROOM</button>
 
@@ -2120,6 +2121,7 @@
     if (menuScroll) root.querySelector(".room-menu .modal-card")?.scrollTo(0,menuScroll);
     updateTensionOverlay();
     bindEvents();
+    if(!state.room) profiles.bind();
     paintTeamView();
     runPendingFx();
     tableAnimations.sync(state.room?.gameState, state.clockOffsetMs, state.fxEnabled, launchConfetti);
@@ -2127,4 +2129,8 @@
 
   window.addEventListener("resize", () => { if (state.room?.inGame) render(); });
   render();
+  profiles.init(user=>{
+    if(user) state.playerName=user.username;
+    if(!state.room)render();
+  });
 })();
