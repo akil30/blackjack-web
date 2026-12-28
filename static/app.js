@@ -428,6 +428,10 @@
     ws.onmessage = (ev) => {
       if (state.ws !== ws) return;
       const data = JSON.parse(ev.data);
+      if(data.type==="arcade_ping"){ws.send(JSON.stringify({type:"arcade",op:"pong",tag:data.tag}));return}
+      if(data.type==="arcade"){if(state.room&&!state.room.inGame){state.room.arcade=data;state.clockOffsetMs=data.now-Date.now();updateArcade()}return}
+      if(data.type==="arcade_note"){if(!arcFrame)showToast(data.message);arcFrame?.contentWindow?.arcNote?.(data.message);return}
+      if(data.type==="arcade_stats"){arcFrame?.contentWindow?.arcRecords?.(data);return}
       if(data.type==="rejected"){
         clearTimeout(pendingTimer);state.actionPending=false
         state.selectedIds=[];state.knockArmed=false
@@ -445,6 +449,7 @@
         return;
       }
       if (data.type === "error") {
+        arcFrame?.contentWindow?.arcNote?.(data.message);
         if (state.lastRoomCode && !state.room) resetRoom();
         showToast(data.message);
         return;
@@ -899,6 +904,47 @@
   }
 
 
+  let arcFrame,arcCountdown,arcTimer
+  function closeArc(){
+    if(state.room?.arcade?.table?.practice && state.ws?.readyState===WebSocket.OPEN)send({type:"arcade",op:"leave"})
+    arcFrame?.remove();arcFrame=null
+    document.getElementById("app").inert=false
+  }
+  function openArc(){
+    if(arcFrame||!state.room||state.room.inGame)return
+    arcFrame=document.createElement("iframe")
+    arcFrame.style.cssText="position:fixed;inset:0;z-index:130000;width:100%;height:100%;border:none;background:#24150e"
+    arcFrame.title="Lobby Arcade";arcFrame.src="/static/arcade.html?v=2"
+    arcFrame.onload=updateArcade
+    document.body.append(arcFrame)
+    document.getElementById("app").inert=true
+  }
+  window.arcCommand=(op,data={})=>{
+    if(!state.room||state.room.inGame)return
+    if(op==="close")return closeArc()
+    if(op==="blackjack"){send({type:"start_game"});return}
+    send({...data,type:"arcade",op})
+  }
+  function updateArcade(){
+    const r=state.room,a=r?.arcade
+    if(!a||!a.countdown){clearInterval(arcTimer);arcCountdown?.remove();arcCountdown=null}
+    if(!a||r.inGame){if(arcFrame)closeArc();return}
+    const btn=document.getElementById("arc-open"),info=document.getElementById("arc-info")
+    if(btn)btn.onclick=openArc
+    const invite=a.tables.find(t=>t.target===r.viewerId)
+    const name=r.seats.find(s=>s.id===invite?.people[0])?.name
+    if(info)info.textContent=invite?name+" challenged you · View invite":a.table?"Return to your arcade table":a.tables.length?a.tables.length+" active · Join or watch":"20 games · Play while you wait"
+    if(a.countdown){
+      if(arcFrame)closeArc()
+      if(!arcCountdown){
+        arcCountdown=document.createElement("div")
+        arcCountdown.style.cssText="position:fixed;inset:0;z-index:140000;background:#201009f5;color:#ffda8a;display:grid;place-content:center;text-align:center;font:bold 30px Georgia"
+        document.body.append(arcCountdown)
+        const tick=()=>{if(arcCountdown)arcCountdown.innerHTML="Blackjack is starting<br><strong style='font-size:100px'>"+Math.max(0,Math.ceil((a.countdown-Date.now()-state.clockOffsetMs)/1000))+"</strong>"}
+        tick();arcTimer=setInterval(tick,100)
+      }
+    }else arcFrame?.contentWindow?.arcUpdate?.({...a,now:Date.now()+state.clockOffsetMs},{seats:r.seats,me:r.viewerId,host:r.hostId,watch:r.watching,code:r.roomCode,sound:state.soundEnabled})
+  }
   function renderLobby() {
     const room = state.room;
     const isHost = room.hostId === room.viewerId;
@@ -934,6 +980,7 @@
             <button class="btn btn-primary" id="btn-copy-link" data-url="${inviteUrl}">📋 COPY LINK</button>
           </div>
 
+          <button id="arc-open" style="border:1px solid #dbac63;border-radius:15px;padding:15px 18px;background:radial-gradient(ellipse at top right,#23674f,#0a322a);cursor:pointer;display:flex;align-items:center;justify-content:space-between;text-align:left;color:#ffdfa3;font:bold 21px Georgia;width:100%"><span>♠ &nbsp; Lobby Arcade<small id="arc-info" style="display:block;font:600 12px system-ui;color:#e6eddb;margin-top:5px"></small></span><span>→</span></button>
           <div class="row between">
             <span class="section-label">Players (${room.seats.length} / 8)</span>
             ${leaderboard.length ? `
@@ -2140,6 +2187,7 @@
     const menuScroll = root.querySelector(".room-menu .modal-card")?.scrollTop || 0;
     root.innerHTML = html;
     cinema.hold(state.room?.gameState);
+    updateArcade();
     if (scroll && state.room) root.querySelector(".screen-scroll")?.scrollTo(0,scroll);
     if (menuScroll) root.querySelector(".room-menu .modal-card")?.scrollTo(0,menuScroll);
     updateTensionOverlay();
