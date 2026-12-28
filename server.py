@@ -15,6 +15,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 import accounts
+from arcade import Arcade, background
 from records import Recorder
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
@@ -70,6 +71,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class Room:
     def __init__(self, code: str, host_id: str, host_name: str):
+        self.arcade=Arcade(self)
         self.code = code
         self.host_id = host_id
         self.visual = None
@@ -245,6 +247,7 @@ class Room:
         )
         return {
             "type": "room_state",
+            "arcade":self.arcade.snapshot(viewer_id) if not self.game_state else None,
             "relay": self.relay.view(self, viewer_id) if self.config["matchFormat"] == "RELAY" and not self.game_state else None,
             "roomCode": self.code,
             "hostId": self.host_id,
@@ -424,6 +427,28 @@ def generate_room_code() -> str:
     return "".join(random.choice(CODE_ALPHABET) for _ in range(5))
 
 
+async def start_after_arcade(room):
+    await asyncio.sleep(max(0,room.arcade.countdown/1000-time.time()))
+    room.arcade.clear()
+    lineup=room.relay.lineup(room) if room.config["matchFormat"]=="RELAY" else room.seats
+    if room.game_state or not lineup or len(lineup)<2 or not room.sockets:
+        await broadcast_room(room)
+        return
+    await deal_blackjack(room,lineup)
+
+async def deal_blackjack(room,lineup):
+    room.arcade.clear()
+    room.cancel_ai()
+    room.cancel_timer()
+    room._reset_match_metrics()
+    room.team_notes.clear()
+    room.reacted_this_round.clear()
+    room.game_state = start_new_match(lineup, room.config)
+    room.record_turn_metrics(None, room.game_state)
+    schedule_turn_handlers(room, extra_buffer=0.9)
+    await broadcast_room(room)
+
+
 async def broadcast_room(room: Room):
     dead: List[tuple[str, WebSocket]] = []
     for pid, ws in list(room.sockets.items()):
@@ -451,6 +476,7 @@ async def migrate_later(room, pid):
 
 
 def disconnect(room, pid):
+    room.arcade.disconnected(pid)
     room.sockets.pop(pid, None)
     room.team_notes.pop(pid, None)
     if room.watchers.pop(pid, None):
@@ -470,6 +496,7 @@ async def remove_member(room, pid, kicked=False):
         return
     if kicked and pid == room.host_id:
         return
+    room.arcade.leave(pid)
     sock = room.sockets.pop(pid, None)
     room.watchers.pop(pid, None)
     if kicked and not (seat and seat["isAi"]):
@@ -811,6 +838,11 @@ async def websocket_endpoint(ws: WebSocket):
                 if mtype == "leave":
                     await remove_member(room, player_id)
                     return
+                if mtype=="arcade":
+                    await room.arcade.receive(player_id,msg)
+                    continue
+                if room.arcade.countdown:
+                    continue
                 if player_id in room.watchers:
                     if mtype == "take_seat" and not room.game_state and len(room.seats) < MAX_SEATS:
                         person = room.watchers.pop(player_id)
@@ -892,15 +924,12 @@ async def websocket_endpoint(ws: WebSocket):
                     if len(room.seats) < 2:
                         await ws.send_json({"type": "error", "message": "Need at least 2 players (or add an AI Bot)!"})
                         continue
-                    room.cancel_ai()
-                    room.cancel_timer()
-                    room._reset_match_metrics()
-                    room.team_notes.clear()
-                    room.reacted_this_round.clear()
-                    room.game_state = start_new_match(lineup, room.config)
-                    room.record_turn_metrics(None, room.game_state)
-                    schedule_turn_handlers(room, extra_buffer=0.9)
-                    await broadcast_room(room)
+                    if room.arcade.tables:
+                        room.arcade.countdown=int(time.time()*1000)+5000
+                        background(start_after_arcade(room))
+                        await room.arcade.push()
+                    else:
+                        await deal_blackjack(room,lineup)
 
                 elif mtype == "next_round" and player_id == room.host_id and room.game_state:
                     if room.game_state["phase"] == "ROUND_OVER":
