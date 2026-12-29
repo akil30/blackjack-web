@@ -54,6 +54,7 @@ function initArena(state,send,render,esc,toast){
    }else if(tab==='Display'&&h)html+='<p>Table theme</p>'+buttons('theme',['Royal Casino','Walnut','Midnight','Burgundy','Amethyst','Graphite'])+'<p>Camera</p>'+buttons('camera',['Overhead','Follow turn','Special zoom'])+toggle('ranks','Auto leaders')+'<p>Table effects</p>'+buttons('quality',['Full','Balanced','Compatibility','Off'])
    else if(tab==='Audio'){
     const vc=t.voice
+    if(h)html+=btn('master',t.master===false?'Unmute TV':'Mute TV',t.master!==false)+btn('testTV','Test TV sound')+toggle('sound','Game effects')+toggle('reactionSound','Reaction sounds')+'<p>TV sound · '+(t.master===false?'Muted':'On')+' · Your phone is separate</p>'
     html+=btn('local',state.soundEnabled?'Mute my phone':'Unmute my phone')+btn('phoneVoice','My commentary Â· '+(phoneOn()?'On':'Off'),phoneOn())
     if(vc){
      html+='<p>ðŸŽ™ Arena commentator</p>'
@@ -65,7 +66,7 @@ function initArena(state,send,render,esc,toast){
       html+='<p>Soundboard Â· one every 5 seconds</p>'+buttons('soundboard',['One job','Anytime today','Oh dear','Need a bag?','Interesting decision','Still here','Ruthless','On fire','I like that','What game?','Mortgage','Give them the deck'])
      }else if(!vc.enabled)html+='<p>Commentary is off for this room.</p>'
     }
-    if(h)html+=toggle('sound','TV effects')+'<p>Choose music files on the TV or laptop first.</p>'+btn('music','Play / pause')+btn('song','Next track')+'<p>Music volume</p><input aria-label="Music volume" type="range" min="0" max="100" value="'+(sessionStorage.tvVol||40)+'">'
+    if(h)html+='<p>Choose music files on the TV or laptop first.</p>'+btn('music','Play / pause')+btn('song','Next track')+'<p>Music volume</p><input aria-label="Music volume" type="range" min="0" max="100" value="'+(sessionStorage.tvVol||40)+'">'
    }else if(tab==='Fun'){
     if(h)html+=toggle('funEnabled','Reactions')+btn('party','Confetti')+btn('fireworks','Fireworks')
     if(!g||g.phase!=='PLAYING'||!t.fun||t.used||t.pause)html+='<p>'+(t.used?'Available on your next turn':!t.fun?'Reactions are off':'Reactions are available during play')+'</p>'
@@ -107,7 +108,9 @@ function initArena(state,send,render,esc,toast){
   else if(a==='local'){window.soundFX.enabled=state.soundEnabled=!state.soundEnabled;syncVoice();render();panel()}
   else if(a==='disconnect'){if(confirm('Disconnect the Arena screens?'))cmd(a)}
   else if(a==='funEnabled')cmd('fun',!t.fun)
-  else if(['sound','ranks'].includes(a))cmd(a,!t[a])
+  else if(a==='testTV'&&t.master===false)toast('Unmute the TV first.')
+  else if(a==='master')cmd(a,t.master===false)
+  else if(['sound','reactionSound','ranks'].includes(a))cmd(a,!t[a])
   else if(a.includes('-')){
    let [key,i]=a.split('-');cmd(key,+i,target)
    if(key==='react')close()
