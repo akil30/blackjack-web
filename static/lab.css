@@ -1,0 +1,29 @@
+#ai-lab,.labReturn{margin:auto;width:min(540px,96vw);color:#f3f7f4;background:linear-gradient(155deg,#153933,#0a191e 65%);border:1px solid #52746c;border-radius:20px;padding:18px;box-sizing:border-box;box-shadow:0 18px 70px #0008;font:15px/1.4 system-ui,sans-serif}
+#ai-lab{max-height:94vh;max-height:94dvh;overflow:auto;overscroll-behavior:contain}
+#ai-lab::backdrop{background:#031210db}
+.labReturn{display:grid;gap:12px;margin-top:12vh;text-align:center}
+#ai-lab header,.labrow,.labtable{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+#ai-lab header{justify-content:space-between}
+#ai-lab small{color:#f8d083;font-weight:750;letter-spacing:1.2px;font-size:11px}
+#ai-lab h2,#ai-lab h3{margin:1px 0 6px;color:white;line-height:1.16}
+#ai-lab h3{margin-top:16px;font-size:16px}
+#ai-lab p{color:#bbd0cb;font-size:13px;margin:6px 0 12px}
+#ai-lab button,#ai-lab summary{border-radius:11px;background:#ffffff0d;border:1px solid #ffffff2e;color:#f3f7f4;padding:10px 12px;cursor:pointer;font:650 14px/1.2 system-ui;min-height:40px}
+#ai-lab button.chosen{background:#f6cf87;color:#152722}
+#ai-lab button:hover{border-color:#ffe4ad}
+#ai-lab .labrow{margin:7px 0}
+#ai-lab .labrow button{flex:auto;padding:8px 6px}
+#ai-lab .switches button{font-size:12px;min-height:34px}
+#ai-lab .switches .chosen{color:#84efd4;background:#143c35}
+#ai-lab .labtable{background:#125445;border-radius:15px;padding:11px;gap:13px;flex-wrap:nowrap}
+#ai-lab .labtable strong{display:block;font-size:19px}
+#ai-lab i{border-radius:4px;background:#fffdf3;font:bold 14px/30px Georgia;color:#131f27;display:inline-block;min-width:24px;margin:2px 2px 0 0;text-align:center;padding:0 2px}
+#ai-lab i.red{color:#bc2040}
+#ai-lab .labtable i{font-size:26px;line-height:68px;min-width:52px;border-radius:7px;box-shadow:0 4px 7px #0004}
+#ai-lab article{padding:12px;margin:10px 0;background:#ffffff09;border-left:3px solid #efbc73;border-radius:6px;font-size:14px}
+#ai-lab article div,#ai-lab span{font-size:12px;color:#c3d9d2;display:block}
+#ai-lab main{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:12px 0}
+#ai-lab section{padding:9px;border:1px solid #ffffff26;border-radius:10px;overflow-wrap:anywhere}
+#ai-lab section.current{border-color:#ffd789;color:#ffda92;background:#eebb6514}
+#ai-lab details{margin-bottom:9px}
+@media(max-width:410px){#ai-lab{padding:12px}#ai-lab .switches button{font-size:11px}#ai-lab section{padding:7px}}

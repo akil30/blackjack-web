@@ -428,6 +428,13 @@
     ws.onmessage = (ev) => {
       if (state.ws !== ws) return;
       const data = JSON.parse(ev.data);
+      if(data.type==="exhibition"){
+        if(state.room?.lab){
+          state.room.lab=data.lab
+          labUI.live(data.lab,data.history)
+        }
+        return
+      }
       if(data.type==="arcade_ping"){ws.send(JSON.stringify({type:"arcade",op:"pong",tag:data.tag}));return}
       if(data.type==="arcade"){if(state.room&&!state.room.inGame){state.room.arcade=data;state.clockOffsetMs=data.now-Date.now();updateArcade()}return}
       if(data.type==="arcade_note"){if(!arcFrame)showToast(data.message);arcFrame?.contentWindow?.arcNote?.(data.message);return}
@@ -470,6 +477,7 @@
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
+        labUI.sync(data);
         arenaUI.update(data,prevRoom);
         sessionStorage.setItem("bj_watch", data.watching ? "1" : "0");
         if (prevRoom && data.hostId && prevRoom.hostId !== data.hostId) {
@@ -664,6 +672,7 @@
 
   function resetRoom() {
     cinema.end()
+    labUI.sync(null);
     state.room = null;
     window.announcer?.clear();
     arenaUI.close();
@@ -1097,6 +1106,7 @@
               ).join("")}
             </div>
 
+            <button class="btn btn-ghost btn-full" data-lab="open">♠ AI Arena · Watch bots play</button>
             <span class="section-label">Bot Speed</span>
             <div class="row">
               ${[["SLOW", "Slow"], ["NORMAL", "Normal"], ["FAST", "Fast"]].map(([k, l]) =>
@@ -1661,6 +1671,7 @@
           ` : ""}
 
           ${!room.watching?'<div class="tvbar"><button data-tv="panel">📺 Arena</button><button data-tv="watch">Watch Arena</button><button data-tv="ready" class="'+(room.tv.ready.includes(room.viewerId)?'on':'')+'">Ready ('+room.tv.ready.length+')</button></div>':""}
+          ${isHost && room.aiReview?.length?'<button class="pill-btn" data-lab="review">AI decision analysis</button>':""}
           <button class="pill-btn" id="end-room">Room & players</button>
           ${isHost ? `
             <div class="row" style="width:100%;margin-top:6px;">
@@ -1841,6 +1852,7 @@
     });
     byId("btn-add-bot")?.addEventListener("click", () => send({ type: "add_bot" }));
     byId("btn-rem-bot")?.addEventListener("click", () => send({ type: "remove_bot" }));
+    byId("labRoom")?.addEventListener("click",()=>{state.showRoom=true;render()});
     byId("btn-start-game")?.addEventListener("click", () => send({ type: "start_game" }));
 
     document.querySelectorAll("[data-cfg-format]").forEach(el =>
@@ -2181,10 +2193,12 @@
     render();
   }
 
+  const labUI=window.createLab(send,escapeHtml);
   function render() {
     const root = document.getElementById("app");
     let html = "";
     if (!state.room) html = renderHome();
+    else if (state.room.lab) html = '<div class="screen-scroll"><div class="labReturn"><h2>AI Arena</h2><button class="btn btn-primary" data-lab="open">Watch match</button><button class="btn btn-ghost" data-tv="panel">TV controls</button><button class="pill-btn" id="labRoom">Room & players</button></div></div>';
     else if (!state.room.inGame) html = renderLobby();
     else html = renderTable();
 

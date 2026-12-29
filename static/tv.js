@@ -351,10 +351,10 @@ function table(g){
  h+='<div class="suit '+(['HEARTS','DIAMONDS'].indexOf(s)>=0?'redSuit':'')+'">'+(symbols[s]||'')+' '+esc(s)+'</div>'
  if(g.pendingDrawCount||g.pendingSkipCount)h+='<div class="penalty">'+(g.pendingDrawCount?'+'+g.pendingDrawCount:'Skip '+g.pendingSkipCount)+'</div>'
  return h+g.players.map(function (x,i){
-  var l=positions[i][0],y=positions[i][1],a=x===p&&!final,m=final?x.cardCount:Math.min(10,x.cardCount),color=teams[x.teamId]||['#995f36','#3f7772','#79639a','#9e4e69'][i%4]
-  var fan=makeArray({length:m},function (_,k){return card(final?x.hand[k]:null,55,'','transform:translateX(-50%) rotate('+((k-(m-1)/2)*Math.min(15,108/m))+'deg)');}).join('')
+  var l=positions[i][0],y=positions[i][1],a=x===p&&!final,m=(final||g.reveal)?x.cardCount:Math.min(10,x.cardCount),color=teams[x.teamId]||['#995f36','#3f7772','#79639a','#9e4e69'][i%4]
+  var fan=makeArray({length:m},function (_,k){return card((final||g.reveal)?x.hand[k]:null,55,'','transform:translateX(-50%) rotate('+((k-(m-1)/2)*Math.min(15,108/m))+'deg)');}).join('')
   var flag=x.isEliminated?'OUT':!x.connected?'OFFLINE':x.hasKnocked?'KNOCKING':x.relayStatus||''
-  return '<div class="seat '+(a?'active':'')+'" style="left:'+l+'px;top:'+y+'px;--avatar:'+color+';transform:translate(-50%,-50%) scale('+(a&&t.camera===1?1.16:1)+')"><div class="fan '+(final?'show':'')+'">'+fan+'</div><div class="tag"><i>'+esc(x.name.slice(0,1))+'</i><span>'+esc(x.name)+'</span><b>'+x.cardCount+'</b></div>'+(flag?'<div class="alert">'+esc(flag)+'</div>':'')+'</div>'
+  return '<div class="seat '+(a?'active':'')+'" style="left:'+l+'px;top:'+y+'px;--avatar:'+color+';transform:translate(-50%,-50%) scale('+(a&&t.camera===1?1.16:1)+')"><div class="fan '+(final||g.reveal?'show':'')+'">'+fan+'</div><div class="tag"><i>'+esc(x.name.slice(0,1))+'</i><span>'+esc(x.name)+'</span><b>'+x.cardCount+'</b></div>'+(flag?'<div class="alert">'+esc(flag)+'</div>':'')+'</div>'
  }).join('')
 }
 function leaders(night){if(night===undefined)night=false;
@@ -389,9 +389,13 @@ function draw(){
   if(lastView!==key)stage=table(g)
   msg=esc(g.event||'Game in progress')+'　·　'+g.drawPileCount+' in deck'
   label='Round '+g.roundNumber
+  if(g.demo){
+   label='AI Arena · '+(g.paused?'Paused':g.speed+'×')+' · '+label
+   if(g.reason)msg=esc(g.reason)
+  }
   clock=data.deadline?Math.max(0,Math.ceil((data.deadline-Math.max(now(),s.end||0))/1000))+'s':''
-  if(s.kind==='deal'&&age<3000)over=scene('Get ready',Math.ceil((3000-age)/1000))
-  if(s.kind==='deal'&&age>=3000&&age<4400&&dealStart!==s.start){
+  if(s.kind==='deal'&&age<3000&&!g.paused)over=scene('Get ready',Math.ceil((3000-age)/1000))
+  if(s.kind==='deal'&&!g.paused&&age>=3000&&age<4400&&dealStart!==s.start){
    dealStart=s.start
    deal()
   }
@@ -422,6 +426,7 @@ function draw(){
   else if(cycle===2&&data.highlights.length)stage=replay(data.highlights[Math.floor(now()/3500)%data.highlights.length],'Tonight’s highlights')
   else stage=scene('Scan to join  /  '+data.code,'Take a seat','<div class="pair"><div class="panel" style="width:355px"><img src="/arena-qr?room='+data.code+'" alt="Enter room code"><h2>'+data.code+'</h2></div><div class="panel" style="width:590px;gap:4px">'+data.seats.map(function (x){return '<div class="row" style="width:510px;padding:4px">'+esc(x.name)+badge(x.connected?'Ready':'Offline')+'</div>';}).join('')+'</div></div><p>'+esc(location.host)+'</p>')
  }
+ if(g&&g.demo&&g.reason)msg=esc(g.reason)
  if(stage&&(!key||lastView!==key))put('stage',stage)
  lastView=key
  if(mode==='night')over=leaders(true)
