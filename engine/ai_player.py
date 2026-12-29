@@ -209,7 +209,7 @@ def choose_ai_action(state, rng=None, memory=None, report=None, difficulty=None)
     public = state["discardPile"]
     recalled = [c for c in public[:-1] if rng.random()<(.975 if hard else .50 if not easy else 0)]
     known = hand+recalled+public[-1:]
-    decks = 2 if len(state["players"])>=7 else 1
+    decks = state["config"]["deckCount"]
     unseen = max(1,52*decks-len(known))
     counters = max(0,8*decks-sum(is_two_or_jack(c) for c in known))
     reds = max(0,2*decks-sum(is_red_jack(c) for c in known))

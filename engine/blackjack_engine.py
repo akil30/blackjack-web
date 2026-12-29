@@ -120,24 +120,33 @@ def _append_move(moves: List[str], entry: str) -> List[str]:
     return (moves + [entry])[-4:]
 
 
+def _numbered_deck(number):
+    cards = standard_deck()
+    if number > 1:
+        for c in cards:
+            c["id"] += f"_{number}"
+    return cards
+
+
 def _draw_from_pile(
     draw_pile: List[dict],
     discard_pile: List[dict],
     count: int,
     rng: random.Random,
+    config: dict,
 ) -> Tuple[List[dict], List[dict], List[dict]]:
     d_pile = list(draw_pile)
     disc = list(discard_pile)
     drawn: List[dict] = []
     for _ in range(count):
         if not d_pile:
-            if len(disc) <= 1:
-                break
-            top = disc[-1]
-            recycled = disc[:-1]
-            rng.shuffle(recycled)
-            d_pile.extend(recycled)
-            disc = [top]
+            if len(disc) > 1:
+                d_pile, disc = disc[:-1], disc[-1:]
+            else:
+                # Only grow this match after exhausting the stock and all recyclable cards.
+                config["deckCount"] += 1
+                d_pile = _numbered_deck(config["deckCount"])
+            rng.shuffle(d_pile)
         if d_pile:
             drawn.append(d_pile.pop(0))
     return drawn, d_pile, disc
@@ -155,7 +164,7 @@ def _next_surviving_starter(players: List[dict], prev_starter_index: int) -> int
     return 0
 
 
-TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow"}
+TEAM_NAMES = {0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow", 4: "Team Purple", 5: "Team Orange"}
 
 SPECIAL_POWERS: Dict[str, dict] = {
     "XRAY": {
@@ -257,13 +266,15 @@ def _team_count_for(player_count: int, config: dict) -> int:
         return 0
     if config.get("matchFormat") == "KNOCKOUT":
         return 0
-    if player_count == 4:
-        return 2
-    if player_count == 8:
-        return 2 if config.get("teamSize") == 4 else 4
-    if player_count == 6:
-        return 3
-    return 0
+    sizes = team_sizes(player_count)
+    if not sizes:
+        return 0
+    size = config.get("teamSize")
+    return player_count // (size if size in sizes else sizes[0])
+
+
+def team_sizes(count):
+    return [size for size in range(2, 7) if count % size == 0 and 2 <= count // size <= 6]
 
 
 def start_new_match(
@@ -274,10 +285,12 @@ def start_new_match(
     rng = rng or random.Random()
     relay = config.get("matchFormat") == "RELAY"
     if relay:
-        if len(players_meta) not in (4, 6, 8):
-            raise ValueError("Relay requires 4, 6 or 8 players")
+        if not team_sizes(len(players_meta)):
+            raise ValueError("Relay requires 4, 6, 8, 9, 10 or 12 players")
         config = dict(config, teamMode=True, sharedHands=False, specialPowers=False)
     t_count = _team_count_for(len(players_meta), config)
+    if t_count:
+        config = dict(config,teamSize=len(players_meta)//t_count)
     players = [
         {
             "id": p["id"],
@@ -338,10 +351,11 @@ def _deal_round(
     config = dict(config, sharedHands=shared,
                   suggestions=bool((shared or config.get("matchFormat") == "RELAY") and config.get("suggestions")))
     team_hands = {}
-    deck = standard_deck()
-    # Keep the match deck consistent through Knockout eliminations.
-    if len(players) >= 7:
-        deck.extend({**card, "id": card["id"] + "_2"} for card in standard_deck())
+    hand_count = _team_count_for(len(players), config) if shared else len(players)
+    minimum = (STARTING_HAND_SIZE * hand_count + 52) // 52
+    default = 2 if len(players) >= 7 else 1
+    config["deckCount"] = max(minimum, config.get("deckCount") or default)
+    deck = [c for number in range(1, config["deckCount"]+1) for c in _numbered_deck(number)]
     rng.shuffle(deck)
     dealt = []
     for p in players:
@@ -536,7 +550,7 @@ def apply_wrong_card_penalty(
     p_idx = nxt["currentPlayerIndex"]
     player = nxt["players"][p_idx]
     draw_count = nxt["pendingDrawCount"] + 1 if nxt["pendingDrawCount"] > 0 else 1
-    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_count, rng)
+    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_count, rng, nxt["config"])
     player["hand"][:] = player["hand"] + drawn
     if not can_win_in_one_turn(player["hand"]):
         _set_hand_field(nxt, player, "hasKnocked", False)
@@ -596,7 +610,7 @@ def play_cards(
         # Cannot win on a King -> King stays on pile, draws 1 card
         if rank == "K":
             new_disc = nxt["discardPile"] + cards
-            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], new_disc, 1, rng)
+            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], new_disc, 1, rng, nxt["config"])
             player["hand"][:] = drawn
             _set_hand_field(nxt, player, "hasKnocked", False)
             nxt["drawPile"] = rem_draw
@@ -620,7 +634,7 @@ def play_cards(
 
         # Forgot to Knock -> gets attempted cards BACK + draws 1 penalty card!
         if not player["hasKnocked"]:
-            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], 1, rng)
+            drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], 1, rng, nxt["config"])
             player["hand"][:] = orig_hand + drawn
             _set_hand_field(nxt, player, "hasKnocked", False)
             nxt["drawPile"] = rem_draw
@@ -653,7 +667,7 @@ def play_cards(
         nxt["lastActionKind"] = "PLAY"
         nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} played {cards_text}")
         nxt["eventCounter"] = ev_id
-        return _handle_player_emptied_hand(nxt, p_idx)
+        return _handle_player_emptied_hand(nxt, p_idx, state, cards, effect_group, rng)
 
     # Player still has cards left
     knocked_after = (player["hasKnocked"] or declare_knocking) if can_win_in_one_turn(remaining_hand) else False
@@ -707,6 +721,15 @@ def play_cards(
     nxt["recentMoves"] = _append_move(nxt["recentMoves"], f"{player['name']} played {cards_text}")
     nxt["eventCounter"] = ev_id
 
+    return _resolve_play(state, nxt, player, cards, effect_group, rng, declare_knocking and knocked_after)
+
+
+def _resolve_play(state, nxt, player, cards, effect_group, rng, announced=False):
+    """Use the same card effects for a normal play and a non-final Relay handover."""
+    last_card = cards[-1]
+    rank = last_card["rank"]
+    cards_text = " ".join(card_label(c) for c in cards)
+    ev_id = nxt["eventCounter"]
     # Universal Red Jack cancel rule
     if any(is_red_jack(c) for c in effect_group):
         last_red_idx = max(i for i, c in enumerate(effect_group) if is_red_jack(c))
@@ -823,7 +846,7 @@ def play_cards(
 
     # Normal play
     nxt["lastPlayCount"] = len(cards)
-    if declare_knocking and knocked_after:
+    if announced:
         nxt["lastEvent"] = {
             "id": ev_id,
             "title": "KNOCKING!",
@@ -882,7 +905,7 @@ def draw_card(state: dict, rng: Optional[random.Random] = None) -> dict:
     pid = player["id"]
     draw_cnt = nxt["pendingDrawCount"] if nxt["pendingDrawCount"] > 0 else 1
 
-    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_cnt, rng)
+    drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], draw_cnt, rng, nxt["config"])
     player["hand"][:] = player["hand"] + drawn
     if not can_win_in_one_turn(player["hand"]):
         _set_hand_field(nxt, player, "hasKnocked", False)
@@ -993,7 +1016,7 @@ def timeout_turn(state: dict, rng: Optional[random.Random] = None) -> dict:
     return _advance_turn(nxt)
 
 
-def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
+def _handle_player_emptied_hand(state, winner_idx, previous, cards, effect_group, rng):
     winner = state["players"][winner_idx]
     ev_id = state["eventCounter"] + 1
     state["eventCounter"] = ev_id
@@ -1014,10 +1037,22 @@ def _handle_player_emptied_hand(state: dict, winner_idx: int) -> dict:
             return state
         incoming["relayStatus"] = "active"
         message = f"{winner['name']} → {incoming['name']} · {name} · {winner['leg']}/{len(team)} finished"
+        # Resolve from the new active runner's seat. An Ace leaves that runner
+        # choosing the suit. A two-team Queen leaves them holding the turn.
+        state["currentPlayerIndex"] = state["players"].index(incoming)
+        state["lastPlayCount"] = len(cards)
+        state = _resolve_play(previous, state, winner, cards, effect_group, rng)
+        effect = state["lastEvent"]
+        if state["awaitingSuitChoice"]:
+            message += f" · {incoming['name']} chooses the suit"
+        elif state["pendingDrawCount"]:
+            target = state["players"][state["currentPlayerIndex"]]
+            message += f" · {target['name']} faces +{state['pendingDrawCount']}"
+        elif effect["type"] in ("CANCELLED", "MISS_A_GO", "REVERSE"):
+            message += " · " + effect["title"]
         state["lastEvent"] = dict(id=ev_id, type="BATON", title="BATON PASSED!", subtitle=message,
-                                  incomingId=incoming["id"])
-        state["recentMoves"] = _append_move(state["recentMoves"], message)
-        return _advance_turn(state)
+                                  incomingId=incoming["id"], effect=effect["type"])
+        return state
 
     if fmt == "QUICK_GAME":
         win_team = winner.get("teamId")
@@ -1377,7 +1412,7 @@ def use_special_power(
         returned = [target["hand"].pop() for _ in range(count)]
         nxt["drawPile"].extend(returned)
         rng.shuffle(nxt["drawPile"])
-        drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], count, rng)
+        drawn, rem_draw, rem_disc = _draw_from_pile(nxt["drawPile"], nxt["discardPile"], count, rng, nxt["config"])
         target["hand"].extend(drawn)
         nxt["drawPile"] = rem_draw
         nxt["discardPile"] = rem_disc

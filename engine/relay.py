@@ -80,10 +80,11 @@ class RelayLobby:
 def record_leg(before, after):
     idx = before["currentPlayerIndex"]
     runner = after["players"][idx]
-    if before["turnNumber"] != after["turnNumber"] or after["phase"] == "MATCH_OVER":
+    if (before["turnNumber"] != after["turnNumber"] or after["phase"] == "MATCH_OVER" or runner["relayStatus"] == "finished") and not (before["awaitingSuitChoice"] and (before["lastEvent"] or {}).get("type")=="BATON"):
         runner["turns"] += 1
     runner["pickups"] += sum(card not in before["players"][idx]["hand"] for card in runner["hand"])
-    kind = (after.get("lastEvent") or {}).get("type")
+    event = after.get("lastEvent") or {}
+    kind = event.get("effect",event.get("type"))
     if kind == "CANCELLED":
         runner["blocks"] += 1
     if kind == "PICK_UP_STACK":
