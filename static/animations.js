@@ -143,7 +143,7 @@ function opening(t,gs){
 function finish(t,gs,manual){
  const {cards,prior}=gs.scene,n=cards.length,c=ctx
  const player=gs.players.find(p=>p.id===gs.matchWinnerId)
- const name=gs.matchWinnerTeamId==null?player?.name||"Winner":'Team '+['Blue','Red','Green','Yellow'][gs.matchWinnerTeamId]
+ const name=gs.matchWinnerTeamId==null?player?.name||"Winner":'Team '+['Blue','Red','Green','Yellow','Purple','Orange'][gs.matchWinnerTeamId]
  const gap=Math.min(145,580/Math.max(1,n-1)),end=380+gap*(n-1),cut=end+600
  const slow=manual||t>=cut,clock=slow?(t-(manual?0:cut)-220)/4:t-200
  const x=W/2,y=H*.5,zoom=slow?1.3:1,impact=clock-end

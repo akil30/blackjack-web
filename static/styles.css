@@ -1530,3 +1530,59 @@ body.big-cards .hand-wrap { height: 158px; }
  .relay-table .baton-arrival {animation:baton-slide .65s ease-out both}
  @keyframes baton-slide {from{opacity:.2;transform:translateX(-22px)} to{opacity:1;transform:translateX(0)}}
 }
+
+/* Extra seats keep the centre clear and show all five top hands. */
+.badge.team-4,.team-dot.team-4 {background:#c2a0ff;color:#1a1031}
+.badge.team-5,.team-dot.team-5 {background:#ff9837;color:#291505}
+.race-tracker {flex-wrap:wrap;max-width:100%}
+.relay-welcome {align-self:center;padding:4px 10px;border-radius:10px;color:white;background:#991631;font-weight:800;font-size:13px}
+.full-table:not(.controller) .table-middle-band {min-height:230px}
+.full-table .side-slot {gap:clamp(8px,2.2vh,26px)}
+.full-table .top-opponents {gap:clamp(3px,1vw,14px);max-width:100%}
+.full-table .top-opponents>.opp-seat {width:18.5%;max-width:148px}
+.full-table .opp-tag {max-width:100%}
+.full-table .opp-seat>.row {max-width:100%!important;justify-content:center}
+.full-table .opp-cards-v .mini-back-v {height:19px;margin-top:-11px;width:28px}
+.full-table .opp-cards-v .mini-back-v:first-child {margin-top:0}
+.full-table .opp-tag.turn:before {display:none}
+@media(max-width:800px),(max-height:540px) {
+ .full-table .opp-cards-h .mini-back {width:clamp(13px,4.1vw,21px);height:clamp(19px,5.8vw,30px);margin-left:clamp(-13px,-2.55vw,-8px);border-width:1px;border-radius:3px}
+ .full-table .opp-cards-h .mini-back:first-child {margin-left:0}
+ .full-table .opp-tag {font-size:10px;gap:2px;padding:3px;justify-content:center;flex-wrap:wrap;line-height:1.05;border-radius:9px}
+ .full-table .opp-count {font-size:14px;min-width:18px;padding:1px 3px}
+ .full-table .opp-cards-v .mini-back-v {width:clamp(16px,5vw,23px);height:15px;margin-top:-9px;border-width:1px}
+ .full-table .side-seat {gap:2px}
+ .full-table .opp-seat .badge {font-size:8px;padding:2px 3px}
+ .full-table .opp-seat .team-dot {width:7px;height:7px}
+ .full-table .top-opponents .seat-name {flex-basis:100%;max-width:100%;text-align:center;order:-1}
+ .full-table .opp-seat>.row.wrap {max-height:46px}
+ .full-table .side-seat>div:not(.opp-seat,.opp-cards-v) {max-height:60px}
+ .full-table .top-opponents .opp-seat {gap:2px}
+ .full-table .table-top-band {flex-shrink:0}
+}
+@media(orientation:landscape) and (max-height:540px) {
+ .full-table .top-opponents {padding-top:0;max-width:48%;gap:3px}
+ .full-table .opp-cards-h .mini-back {width:11px;height:15px;margin-left:-6px}
+ .full-table .opp-cards-v .mini-back-v {height:12px;margin-top:-8px}
+ .full-table .side-slot {gap:5px}
+ .full-table:not(.controller) .table-middle-band {min-height:145px}
+}
+
+.wide-hand {overflow-x:auto;justify-content:flex-start;touch-action:pan-x;scrollbar-width:thin}
+.wide-hand .hand-inner {flex:none}
+.wide-hand .hand-inner .card {touch-action:pan-x}
+@media(orientation:landscape) and (max-height:550px){
+ .table-root.full-table .tvbar,.table-root.relay-table .tvbar {display:grid;grid-template-columns:auto auto;top:33px;gap:2px}
+ .table-root.full-table .tvbar button,.table-root.relay-table .tvbar button {font-size:10px;padding:4px}
+ .full-table .top-opponents {width:46%}
+}
+@media(max-height:620px) and (orientation:portrait){
+ .full-table:not(.controller) .table-middle-band {min-height:194px}
+ .full-table .side-slot {gap:6px}
+ .full-table .center-ring-wrap {width:120px;height:110px}
+ .full-table .table-bottom-band {gap:2px}
+ .full-table .turn-strip {margin:2px 0}
+ .full-table .hand-wrap {height:115px}
+ .full-table .top-opponents {padding-top:32px}
+ .full-table .opp-cards-v .mini-back-v {height:13px;margin-top:-8px}
+}

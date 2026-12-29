@@ -1,8 +1,8 @@
 (() => {
   const SUIT_SYMBOLS = { SPADES: "♠", CLUBS: "♣", HEARTS: "♥", DIAMONDS: "♦" };
   const SUIT_NAMES = { SPADES: "Spades", CLUBS: "Clubs", HEARTS: "Hearts", DIAMONDS: "Diamonds" };
-  const TEAM_LABELS = { 0: "BLUE", 1: "RED", 2: "GREEN", 3: "YELLOW" };
-  const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow" };
+  const TEAM_LABELS = { 0: "BLUE", 1: "RED", 2: "GREEN", 3: "YELLOW", 4: "PURPLE", 5: "ORANGE" };
+  const TEAM_FULL = { 0: "Team Blue", 1: "Team Red", 2: "Team Green", 3: "Team Yellow", 4: "Team Purple", 5: "Team Orange" };
   const RED_SUITS = new Set(["HEARTS", "DIAMONDS"]);
   const BLACK_SUITS = new Set(["SPADES", "CLUBS"]);
   const REACTION_EMOJIS = ["😱", "🔥", "😂", "💀", "👏", "👀"];
@@ -513,6 +513,9 @@
             } else if(self.leg===incoming.leg+1) showToast("Get ready, you’re next!");
           }
         }
+        if(gs && prevRoom?.gameState && gs.roundNumber===prevRoom.gameState.roundNumber && gs.config.deckCount>prevRoom.gameState.config.deckCount){
+          showToast("Extra deck added · "+gs.config.deckCount+" decks now in play")
+        }
         if (gs && gs.lastPowerDrop && gs.lastPowerDrop.id > state.lastPowerDropIdSeen) {
           state.lastPowerDropIdSeen = gs.lastPowerDrop.id;
           window.soundFX.playPower();
@@ -524,7 +527,8 @@
         if (gs && gs.lastEvent && gs.lastEvent.id > state.lastEventIdSeen) {
           state.lastEventIdSeen = gs.lastEvent.id;
           const ev = gs.lastEvent;
-          if(ev.type!=="KNOCKING" || !state.fxEnabled)window.soundFX.playForPopup(ev.type, gs.pendingDrawCount || 0);
+          const effect=ev.effect || ev.type;
+          if(ev.type!=="KNOCKING" || !state.fxEnabled)window.soundFX.playForPopup(effect, gs.pendingDrawCount || 0);
           if (ev.type !== "INFO") {
             state.activePopup = ev;
             clearTimeout(popupTimer);
@@ -541,8 +545,8 @@
             else if (aIdx >= 0) {
               const rel = (aIdx - bIdx + totalP) % totalP;
               if (totalP === 2) slideFrom = "top";
-              else if (rel === 1 || (totalP >= 7 && rel === 2)) slideFrom = "left";
-              else if (rel === totalP - 1 || (totalP === 8 && rel === 6)) slideFrom = "right";
+              else if (rel === 1 || (totalP >= 7 && rel === 2) || (totalP >= 11 && rel === 3)) slideFrom = "left";
+              else if (rel === totalP - 1 || (totalP >= 8 && rel === totalP-2) || (totalP >= 12 && rel === totalP-3)) slideFrom = "right";
               else slideFrom = "top";
             }
           }
@@ -555,7 +559,7 @@
               window.soundFX.playCombo();
               if (navigator.vibrate) navigator.vibrate(22);
             }
-            if (ev.type === "PICK_UP_STACK") {
+            if (effect === "PICK_UP_STACK") {
               const stack = gs.pendingDrawCount || 0;
               if (stack >= 9) {
                 fx.shake = "heavy";
@@ -564,7 +568,7 @@
                 fx.shake = "light";
                 if (navigator.vibrate) navigator.vibrate(30);
               }
-            } else if (ev.type === "CANCELLED") {
+            } else if (effect === "CANCELLED") {
               fx.shockwave = "emerald";
               fx.cancelSweep = true;
               if (navigator.vibrate) navigator.vibrate([20, 40, 20]);
@@ -863,7 +867,7 @@
     return `<section class="relay-setup">
       <strong>🏁 Classic Relay</strong>
       <small>Seven cards each · One active runner per team · No powers</small>
-      ${host ? `${room.seats.length===8?`<div class="row">${[2,4].map(n=>`<button class="chip ${cfg.teamSize===n?"selected":""}" data-size="${n}">${n===2?"2v2v2v2":"4v4"}</button>`).join("")}</div>`:""}
+      ${host ? `${teamChoice(room)}
         <span class="section-label">Running order</span>
         <div class="row">${[["random","Random"],["manual","Manual"],["team","Team Choice"]].map(([key,label])=>`<button class="chip ${mode===key?"selected":""}" data-mode="${key}">${label}</button>`).join("")}</div>
         <div class="row wrap">
@@ -871,7 +875,7 @@
           ${mode==="random"?controls(0,"shuffle","","Shuffle order"):""}
           <button class="pill-btn" id="toggle-hints">Suggestions · ${cfg.suggestions?"On":"Off"}</button>
         </div>`:`<span>Running order · ${mode==="team"?"Team Choice":mode}</span>`}
-      ${!teams.length?"Add players to reach 4, 6 or 8 seats.":mode==="team"?"Captains set and confirm their own order. Other teams’ orders stay hidden until the deal.":mode==="manual"?"The host can move runners up or down.":"Shuffle order keeps everyone on their current team."}
+      ${!teams.length?"Add players to reach 4, 6, 8, 9, 10 or 12 seats.":mode==="team"?"Captains set and confirm their own order. Other teams’ orders stay hidden until the deal.":mode==="manual"?"The host can move runners up or down.":"Shuffle order keeps everyone on their current team."}
       ${teams.map(({order,captain,confirmed},i)=>{
         const manage=mode==="manual"?host:mode==="team" && captain===room.viewerId;
         return `<div class="relay-group"><div class="row between"><span class="badge team-${i}">${TEAM_FULL[i]}</span>
@@ -960,6 +964,27 @@
       }
     }else arcFrame?.contentWindow?.arcUpdate?.({...a,now:Date.now()+state.clockOffsetMs},{seats:r.seats,me:r.viewerId,host:r.hostId,watch:r.watching,code:r.roomCode,sound:state.soundEnabled})
   }
+  function formatsFor(n) {
+    return [2,3,4,5,6].filter(k=>n%k===0&&n/k>=2&&n/k<=6)
+  }
+  function sizeFor(room) {
+    const sizes=formatsFor(room.seats.length)
+    return sizes.includes(room.config.teamSize)?room.config.teamSize:sizes[0]
+  }
+  function teamChoice(room) {
+    const n=room.seats.length
+    return '<div class="row wrap">'+formatsFor(n).map(k=>`<button class="chip ${sizeFor(room)===k?'selected':''}" data-size="${k}">${Array(n/k).fill(k).join('v')}</button>`).join('')+'</div>'
+  }
+  function deckChoice(room) {
+    const n=room.seats.length,c=room.config
+    const perTeam=c.matchFormat!=='RELAY'&&c.teamMode&&c.sharedHands&&sizeFor(room)
+    const min=7*(perTeam?n/sizeFor(room):n)+1>52?2:1
+    const effective=Math.max(min,c.deckCount||(n>=7?2:1))
+    const choices=[0,1,2,3].filter(k=>!k||k>=min)
+    return `<span class="section-label">Decks · ${effective} in play</span>
+      <div class="row wrap">${choices.map(k=>`<button data-decks="${k}" class="chip ${(choices.includes(c.deckCount)?c.deckCount:effective)===k?'selected':''}">${k||'Auto'}</button>`).join('')}</div>
+      <small style="color:var(--muted)">Auto uses one deck for 2–6 players and two for 7–12. An extra deck is added only if recycling runs out.</small>`
+  }
   function renderLobby() {
     const room = state.room;
     const isHost = room.hostId === room.viewerId;
@@ -983,7 +1008,7 @@
         <div class="panel">
           <div class="row between">
             <button class="pill-btn" id="room-menu">Room · ${room.watchers.length} watching</button>
-            ${room.watching ? `<button class="btn btn-success" id="take-seat" ${room.seats.length>=8?"disabled":""}>Take seat</button>` : ""}
+            ${room.watching ? `<button class="btn btn-success" id="take-seat" ${room.seats.length>=12?"disabled":""}>Take seat</button>` : ""}
             ${isHost ? `<button class="pill-btn" id="privacy">Spectators · ${cfg.openHands?"Open hands":"Hidden hands"}</button>` : ""}
           </div>
           ${arenaUI.bar(room)}<span class="section-label">Share This Room</span>
@@ -997,11 +1022,11 @@
 
           <button id="arc-open" style="border:1px solid #dbac63;border-radius:15px;padding:15px 18px;background:radial-gradient(ellipse at top right,#23674f,#0a322a);cursor:pointer;display:flex;align-items:center;justify-content:space-between;text-align:left;color:#ffdfa3;font:bold 21px Georgia;width:100%"><span>♠ &nbsp; Lobby Arcade<small id="arc-info" style="display:block;font:600 12px system-ui;color:#e6eddb;margin-top:5px"></small></span><span>→</span></button>
           <div class="row between">
-            <span class="section-label">Players (${room.seats.length} / 8)</span>
+            <span class="section-label">Players (${room.seats.length} / 12)</span>
             ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 8).map((row, idx) => `
+              ${leaderboard.slice(0, 12).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -1012,7 +1037,7 @@
 
           ${isHost ? `
               <div class="row">
-                <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 8 ? "disabled" : ""}>+ AI Bot</button>
+                <button class="pill-btn" id="btn-add-bot" ${room.seats.length >= 12 ? "disabled" : ""}>+ AI Bot</button>
                 <button class="pill-btn" id="btn-rem-bot">- Bot</button>
               </div>
             ` : ""}
@@ -1020,8 +1045,8 @@
 
           <div style="display:flex;flex-direction:column;gap:6px;">
             ${room.seats.map((s, idx) => {
-              const showTeam = cfg.teamMode && cfg.matchFormat !== "KNOCKOUT" && [4,6,8].includes(room.seats.length);
-              const tId = showTeam ? (idx % (room.seats.length === 8 ? 8 / cfg.teamSize : room.seats.length === 6 ? 3 : 2)) : null;
+              const showTeam = cfg.teamMode && cfg.matchFormat !== "KNOCKOUT" && !!sizeFor(room);
+              const tId = showTeam ? idx % (room.seats.length / sizeFor(room)) : null;
               return `
                 <div class="seat-item">
                   <span>${escapeHtml(s.name)} ${s.id === room.viewerId ? "(You)" : ""}</span>
@@ -1038,7 +1063,7 @@
           ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 8).map((row, idx) => `
+              ${leaderboard.slice(0, 12).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -1053,6 +1078,7 @@
               ▶ DEAL CARDS (${room.seats.length} Players)
             </button>
 
+            ${deckChoice(room)}
             <span class="section-label">Match Format</span>
             <div class="row wrap formats">
               ${[["QUICK_GAME", "Quick Game"], ["FIRST_TO_X", "First to Pts"], ["KNOCKOUT", "Knockout"],["RELAY","🏁 Relay Race"]].map(([k, l]) =>
@@ -1065,16 +1091,13 @@
                 <div>
                   <div class="section-label">Team Mode</div>
                   <div style="font-size:11px;color:var(--muted);">
-                    ${room.seats.length === 4 ? "4 players → 2v2 (Blue vs Red)" : room.seats.length === 6 ? "6 players → 2v2v2 (Blue vs Red vs Green)" : room.seats.length === 8 ? "8 players · Choose a team format" : "Teams available for 4, 6 or 8 players"}
+                    ${sizeFor(room) ? "Equal teams · "+room.seats.length+" players" : "Teams need 4, 6, 8, 9, 10 or 12 players"}
                   </div>
                 </div>
                 <div class="chip ${cfg.teamMode ? "selected" : ""}" style="flex:0 0 64px;">${cfg.teamMode ? "ON" : "OFF"}</div>
               </div>
-              ${cfg.teamMode && room.seats.length === 8 ? `<div class="row">
-                <button class="chip ${cfg.teamSize===2?"selected":""}" data-size="2">2v2v2v2</button>
-                <button class="chip ${cfg.teamSize===4?"selected":""}" data-size="4">4v4</button>
-              </div>` : ""}
-              ${cfg.teamMode && [4,6,8].includes(room.seats.length) ? `
+              ${cfg.teamMode ? teamChoice(room) : ""}
+              ${cfg.teamMode && !!sizeFor(room) ? `
                 <div class="shared-settings">
                   <span class="section-label">Team hands</span>
                   <div class="row">
@@ -1143,7 +1166,7 @@
           ` : `
             <div style="text-align:center;color:var(--muted);font-size:13px;padding:8px 0;">
               Waiting for host to deal cards.
-              ${cfg.teamMode && cfg.sharedHands && [4,6,8].includes(room.seats.length) ? `<div>Shared Hands · 7 per team · Suggestions ${cfg.suggestions?"on":"off"}</div>` : ""}…
+              ${cfg.teamMode && cfg.sharedHands && !!sizeFor(room) ? `<div>Shared Hands · 7 per team · Suggestions ${cfg.suggestions?"on":"off"}</div>` : ""}
               ${timerSec > 0 ? `<div style="margin-top:4px;color:var(--accent);font-weight:800;">⏱ Turn Timer: ${timerSec}s</div>` : ""}
               ${cfg.specialPowers ? `<div style="margin-top:4px;color:#FACC15;font-weight:800;">⚡ Special Powers Mode ON</div>` : ""}
             </div>
@@ -1233,7 +1256,9 @@
 
     const leftSeats = leftOpp ? [leftOpp] : [], rightSeats = rightOpp ? [rightOpp] : [];
     if (total >= 7) leftSeats.unshift(topOpps.shift());
-    if (total === 8) rightSeats.unshift(topOpps.pop());
+    if (total >= 8) rightSeats.unshift(topOpps.pop());
+    if (total >= 11) leftSeats.unshift(topOpps.shift());
+    if (total >= 12) rightSeats.unshift(topOpps.pop());
     const curPlayer = gs.players[gs.currentPlayerIndex];
     const next = gs.players[gs.nextPlayerIndex];
     const mine = curPlayer.id === room.viewerId;
@@ -1258,7 +1283,8 @@
     if (me.hand.length > 1 && natW > availW) {
       step = Math.max(state.bigCards ? 18 : 14, Math.min(defaultStep, (availW - cardW) / (me.hand.length - 1)));
     }
-    const marginLeft = Math.round(step - cardW);
+    const longHand = cardW + Math.round(step)*Math.max(0,me.hand.length-1)>window.innerWidth-12;
+    const marginLeft = Math.round((longHand ? Math.max(step,25) : step) - cardW);
 
     function oppBubble(p) {
       if (room.thinkingBotId === p.id && room.thinkingCue) {
@@ -1357,7 +1383,7 @@
     const secsLeft = getTurnSecondsLeft();
 
     return `
-      <div class="table-root ${arenaUI.compact()?"controller":""} ${relay?"relay-table":""} ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
+      <div class="table-root ${arenaUI.compact()?"controller":""} ${relay?"relay-table":""} ${total>=7?"large-table":""} ${total>=9?"full-table":""} ${room.watching?"watch-mode":""}">
         <div class="table-top-band">
           <div class="corner-left">
             <button class="pill-btn" id="room-menu">☰ ${fmtTag} · ${room.watchers.length} watching</button>
@@ -1374,6 +1400,7 @@
 
         ${arenaUI.bar(room)}
         ${relay?raceTracker(gs):""}
+        ${relay && curPlayer.leg>1 && !curPlayer.turns && gs.pendingDrawCount>=10 ? `<div class="relay-welcome">🏁 Welcome to the race! ${escapeHtml(curPlayer.name)} faces +${gs.pendingDrawCount}</div>`:""}
         <div class="turn-strip ${mine?"mine":""}" aria-live="polite">
           <strong>${mine?"YOUR TURN":escapeHtml(curPlayer.name.toUpperCase())+"’S TURN"}</strong>
           ${next ? `<span>${gs.direction===1?"↻":"↺"} Next · ${next.id===room.viewerId?"You":escapeHtml(next.name)}</span>` : ""}
@@ -1440,7 +1467,7 @@
             </div>
           </div>
 
-          <div class="hand-wrap" id="hand-wrap" ${relay && me.relayStatus==="finished"?'style="display:none"':""}>
+          <div class="hand-wrap ${longHand?"wide-hand":""}" id="hand-wrap" ${relay && me.relayStatus==="finished"?'style="display:none"':""}>
             <div class="hand-inner" id="hand-inner">
               ${me.hand.map((c, idx) => {
                 const selIdx = state.selectedIds.indexOf(c.id);
@@ -1565,7 +1592,7 @@
       POWER_USED: "#7C3AED", POWER_XRAY: "#0284C7", POWER_SHIELD: "#0284C7",
       SHIELD_BLOCK: "#0284C7", POWER_FREEZE: "#0891B2", MIRROR_BOUNCE: "#9333EA",
     };
-    const bg = colors[ev.type] || "#1E293B";
+    const bg = colors[ev.effect||ev.type] || "#1E293B";
     const fg = (ev.type === "KNOCKING" || ev.type === "WIN") ? "#0F172A" : "#FFFFFF";
     return `
       <div class="popup-banner" style="background:${bg};color:${fg};">
@@ -1661,7 +1688,7 @@
           ${leaderboard.length ? `
             <div class="section-label" style="margin-top:4px;">🏆 Room Leaderboard</div>
             <div style="width:100%;display:flex;flex-direction:column;gap:5px;">
-              ${leaderboard.slice(0, 8).map((row, idx) => `
+              ${leaderboard.slice(0, 12).map((row, idx) => `
                 <div class="lb-row">
                   <span>${idx === 0 ? "🥇" : idx === 1 ? "🥈" : idx === 2 ? "🥉" : `${idx + 1}.`} ${escapeHtml(row.name)}</span>
                   <span style="color:var(--accent);">${row.wins} ${row.wins === 1 ? "win" : "wins"}</span>
@@ -1690,7 +1717,7 @@
     const items = [
       ["Classic Relay", "Finish your own seven cards to pass the baton. The next team plays next. Tap the race tracker for the order. Waiting and finished runners can view their teammate’s hand. No special powers."],
       ["Shared Hands", "Each team starts with seven cards. Only the current player can change the hand or use a team power. When suggestions are on, tap a card to suggest it to a teammate and tap again to clear it."],
-      ["Setup", "7 cards each. One deck for 2–6 players, two decks for 7–8. No stack limit. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
+      ["Setup", "7 cards each. Up to 12 players. Auto uses one deck for 2–6 and two for 7–12. The host can choose up to three. Empty stock recycles before another deck is added. No stack limit. Match top suit or rank, or draw 1 and end turn. First to 0 wins!"],
       ["Sets & Chains", "Drop multiple same-rank cards, chain 2s + Jacks together, or chain King(s) + same-suit cover."],
       ["2s (+2) & Black Jacks (+5)", "Stackable together! Red Jacks (♦/♥) cancel every 2 / Black Jack before them."],
       ["8s (Miss a Go)", "Skips next player(s); deflect with an 8 to pass 1 skip forward. Returns to you in 1v1."],
@@ -1727,7 +1754,7 @@
       ${host && p.id!==room.viewerId && !(p.isAi && room.inGame) ? `<button class="pill-btn remove" data-kick="${p.id}">Kick</button>` : ""}</div>`;
     return `<div class="modal-backdrop room-menu"><div class="modal-card">
       <div class="row between"><strong>Room ${room.roomCode}</strong><button class="pill-btn" id="close-room">Close</button></div>
-      <div class="section-label">${room.seats.length} / 8 players</div>${room.seats.map(row).join("")}
+      <div class="section-label">${room.seats.length} / 12 players · ${room.gameState?.config.deckCount||room.config.deckCount||"Auto"} decks</div>${room.seats.map(row).join("")}
       <div class="section-label">${room.watchers.length} watching · ${room.config.openHands?"Open":"Hidden"} hands</div>
       ${room.watchers.map(row).join("")}
       ${host && room.inGame ? '<button class="btn btn-ghost" id="back-all">Return everyone to lobby</button>' : ""}
@@ -1767,6 +1794,7 @@
     });
     document.querySelectorAll("[data-shared]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{sharedHands:el.dataset.shared==="on"}}));
     byId("toggle-hints")?.addEventListener("click",()=>send({type:"update_config",config:{suggestions:!state.room.config.suggestions}}));
+    document.querySelectorAll("[data-decks]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{deckCount:Number(el.dataset.decks)}}));
     document.querySelectorAll("[data-size]").forEach(el=>el.onclick=()=>send({type:"update_config",config:{teamSize:Number(el.dataset.size)}}));
     document.querySelectorAll("[data-kick]").forEach(el=>el.onclick=()=>{
       const room=state.room, targetId=el.dataset.kick;
@@ -2206,9 +2234,11 @@
     if (state.showRules) html += renderRulesModal();
     if (state.toast) html += `<div class="toast">${escapeHtml(state.toast)}</div>`;
 
+    const handOffset = root.querySelector(".wide-hand")?.scrollLeft || 0;
     const scroll = root.querySelector(".screen-scroll")?.scrollTop || 0;
     const menuScroll = root.querySelector(".room-menu .modal-card")?.scrollTop || 0;
     root.innerHTML = html;
+    if(handOffset && root.querySelector(".wide-hand"))root.querySelector(".wide-hand").scrollLeft=handOffset;
     arenaUI.paint();
     cinema.hold(state.room?.gameState);
     updateArcade();

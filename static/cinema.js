@@ -483,7 +483,7 @@ function watch(scene,mode='win',done=null){
  total=queue.reduce((a,v)=>a+v[1],0);elapsed=0;render();go(true)
 }
 function point(el){
- if(!el)return {x:X,y:H*.8,w:U}
+ if(!el)return {x:innerWidth/2,y:innerHeight*.8,w:64}
  const r=el.getBoundingClientRect()
  return {x:r.left+r.width/2,y:r.top+r.height/2,w:r.width}
 }
@@ -556,7 +556,9 @@ function live(old,gs,viewer,origins,makeCard){
  if(!actor||!prior)return
  if(!prior.hasKnocked&&actor.hasKnocked)knock(actor.id)
  if(gs.scene?.kind==='ace'||gs.awaitingSuitChoice)return
- const el=Array.from(document.querySelectorAll('[data-seat-id]')).find(e=>e.dataset.seatId===actor.id)
+ const seats=Array.from(document.querySelectorAll('[data-seat-id]'))
+ const el=seats.find(e=>e.dataset.seatId===actor.id) ||
+   (gs.config.matchFormat==='RELAY' && (seats.find(e=>e.dataset.seatId===gs.lastEvent?.incomingId)||document.querySelector('.you-tab')))
  const seat=point(el);seat.w=point(document.querySelector('#pile-draw .card')).w
  if(gs.lastActionKind==='PLAY'){
   const count=gs.discardCount-old.discardCount
