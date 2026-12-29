@@ -72,7 +72,7 @@ class Recorder:
                     sender=old.get("lastAttackActorId")
                     if sender in self.metrics:
                         self.metrics[sender]["inflicted"]+=delta
-            if event=="CANCELLED":
+            if (new.get("lastEvent") or {}).get("effect",event)=="CANCELLED":
                 m["blocks"]+=1
                 m["saved"]+=old["pendingDrawCount"]
             if old["awaitingSuitChoice"] and not new["awaitingSuitChoice"]:
@@ -94,7 +94,7 @@ class Recorder:
         self.done=True
         team=new.get("matchWinnerTeamId")
         winner=next((p["name"] for p in people if p["id"]==new["matchWinnerId"]),"Winner")
-        title=winner if team is None else "Team "+["Blue","Red","Green","Yellow"][team]
+        title=winner if team is None else "Team "+["Blue","Red","Green","Yellow","Purple","Orange"][team]
         roster=[dict(name=p["name"],team=p.get("teamId"),bot=p["isAi"],leg=p.get("leg")) for p in people]
         if new.get("scene") and old:
             new["scene"].update(signer=winner,title=title,photo=notes.photo_finish(old,new),

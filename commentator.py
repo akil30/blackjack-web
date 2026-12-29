@@ -72,7 +72,7 @@ class Voice:
     def lobby(self):
         ids={p['id'] for p in self.room.seats}
         if self.members and ids-self.members and not self.room.game_state:
-            self.say([(0,'full' if len(ids)==8 else 'challenger showup interesting')],'lobby',3 if len(ids)==8 else 1,1 if len(ids)==8 else .5)
+            self.say([(0,'full' if len(ids)==12 else 'challenger showup interesting')],'lobby',3 if len(ids)==12 else 1,1 if len(ids)==12 else .5)
         self.members=ids
 
     def button(self,i):

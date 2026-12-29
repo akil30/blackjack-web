@@ -51,8 +51,8 @@ from engine.blackjack_engine import (
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-BOT_NAMES = ["Rosa", "Grace", "Jude", "Casey", "Morgan", "Sam", "Avery"]
-MAX_SEATS = 8
+BOT_NAMES = ["Rosa", "Grace", "Jude", "Casey", "Morgan", "Sam", "Avery", "Kai", "Mia", "Theo", "Jade", "Ash"]
+MAX_SEATS = 12
 HOST_GRACE = 30
 ALLOWED_REACTIONS = {"😱", "🔥", "😂", "💀", "👏", "👀"}
 
@@ -90,6 +90,7 @@ class Room:
         self.config = {
             "relayOrder": "random",
             "teamSize": 2,
+            "deckCount": 0,
             "sharedHands": False,
             "suggestions": False,
             "openHands": False,
@@ -214,7 +215,7 @@ class Room:
             elapsed = max(0.3, (time.time() * 1000.0 - self.turn_started_ms) / 1000.0)
             if not actor["isAi"] and elapsed < 120.0:
                 self.turn_times.setdefault(aname, []).append(elapsed)
-            etype = ev.get("type") if ev else ""
+            etype = ev.get("effect",ev.get("type")) if ev else ""
             if etype == "PICK_UP_STACK" and new_state.get("pendingDrawCount", 0) > 0:
                 self.biggest_stack[aname] = max(self.biggest_stack.get(aname, 0), new_state["pendingDrawCount"])
             elif etype == "CANCELLED":
@@ -934,7 +935,9 @@ async def websocket_endpoint(ws: WebSocket):
                     for key in ("sharedHands", "suggestions"):
                         if isinstance(cfg.get(key), bool):
                             room.config[key] = cfg[key]
-                    if cfg.get("teamSize") in (2,4):
+                    if type(cfg.get("deckCount")) is int and cfg["deckCount"] in (0,1,2,3):
+                        room.config["deckCount"] = cfg["deckCount"]
+                    if type(cfg.get("teamSize")) is int and cfg["teamSize"] in (2,3,4,5,6):
                         room.config["teamSize"] = cfg["teamSize"]
                     if isinstance(cfg.get("openHands"), bool):
                         room.config["openHands"] = cfg["openHands"]
@@ -984,13 +987,16 @@ async def websocket_endpoint(ws: WebSocket):
                     await broadcast_room(room)
 
                 elif mtype == "start_game" and player_id == room.host_id:
+                    if room.config["teamMode"] and len(room.seats) not in (4,6,8,9,10,12):
+                        await ws.send_json(dict(type="error",message="Equal teams need 4, 6, 8, 9, 10 or 12 players."))
+                        continue
                     if room.game_state and room.game_state["phase"] != "MATCH_OVER":
                         continue
                     lineup = room.seats
                     if room.config["matchFormat"] == "RELAY":
                         lineup = room.relay.lineup(room)
                         if room.game_state or not lineup:
-                            await ws.send_json({"type":"error","message":"Return to the lobby and confirm all relay orders with 4, 6 or 8 players."})
+                            await ws.send_json({"type":"error","message":"Return to the lobby and confirm all relay orders with 4, 6, 8, 9, 10 or 12 players."})
                             continue
                     if len(room.seats) < 2:
                         await ws.send_json({"type": "error", "message": "Need at least 2 players (or add an AI Bot)!"})
