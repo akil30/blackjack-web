@@ -15,6 +15,7 @@ import logging
 from fastapi import Request
 from fastapi.responses import JSONResponse
 import accounts
+import arena
 from arcade import Arcade, background
 from records import Recorder
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -71,6 +72,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class Room:
     def __init__(self, code: str, host_id: str, host_name: str):
+        arena.setup(self)
         self.arcade=Arcade(self)
         self.code = code
         self.host_id = host_id
@@ -156,6 +158,9 @@ class Room:
         if prev_state is None or new_state is not prev_state:
             now = int(time.time() * 1000)
             if prev_state is None:
+                self.tv_used.clear()
+                self.ready.clear()
+                self.tv["pulse"]=None
                 new_state["scene"] = dict(kind="deal", start=now, end=now+4500)
             elif (prev_state["awaitingSuitChoice"] and not new_state["awaitingSuitChoice"]
                   and (new_state.get("lastEvent") or {}).get("type") == "SUIT_CHANGE"):
@@ -186,6 +191,7 @@ class Room:
             and new_state.get("turnNumber", 0) > prev_state.get("turnNumber", 0)
         ):
             cur_p = new_state["players"][new_state["currentPlayerIndex"]]
+            self.tv_used.discard(cur_p["id"])
             self.reacted_this_round.discard(cur_p["id"])
             # Also refresh spectators (out/safe in Knockout) once per table rotation
             if new_state["turnNumber"] % max(1, len(new_state["players"])) == 0:
@@ -208,6 +214,9 @@ class Room:
 
         if new_state["phase"] == "MATCH_OVER" and not self.match_recorded:
             self.match_recorded = True
+            self.tv_matches+=1
+            self.tv_cards+=sum(m.get("played",0) for m in self.recorder.metrics.values())
+            self.tv_highlights=arena.reel(self.recorder.events)
             win_team = new_state.get("matchWinnerTeamId")
             if win_team is not None:
                 for p in new_state["players"]:
@@ -247,6 +256,7 @@ class Room:
         )
         return {
             "type": "room_state",
+            "tv":arena.status(self,viewer_id),
             "arcade":self.arcade.snapshot(viewer_id) if not self.game_state else None,
             "relay": self.relay.view(self, viewer_id) if self.config["matchFormat"] == "RELAY" and not self.game_state else None,
             "roomCode": self.code,
@@ -491,6 +501,8 @@ def disconnect(room, pid):
 
 
 async def remove_member(room, pid, kicked=False):
+    room.ready.discard(pid)
+    if pid in room.tokens:room.stream=arena.secrets.token_urlsafe(24)
     seat = next((s for s in room.seats if s["id"] == pid), None)
     if not seat and pid not in room.watchers:
         return
@@ -535,6 +547,7 @@ async def remove_member(room, pid, kicked=False):
 def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
     room.cancel_ai()
     room.cancel_timer()
+    if room.tv["pause"]:return
     room.turn_started_ms = time.time() * 1000.0
     st = room.game_state
     if not st or st["phase"] != "PLAYING":
@@ -696,6 +709,8 @@ def same_origin(req):
     return origin in ("https://"+req.headers["host"],"http://"+req.headers["host"]) and (
         origin.startswith("https://") or req.url.hostname in ("localhost","127.0.0.1"))
 
+arena_command=arena.register(app,rooms,same_origin,STATIC_DIR,broadcast_room,schedule_turn_handlers,_run_turn_timer)
+
 @app.post("/api/account")
 async def account_api(request:Request):
     if not same_origin(request) or request.headers.get("content-type","").split(";")[0]!="application/json":
@@ -838,6 +853,10 @@ async def websocket_endpoint(ws: WebSocket):
                 if mtype == "leave":
                     await remove_member(room, player_id)
                     return
+                if mtype=="tv":
+                    await arena_command(room,player_id,msg)
+                    continue
+                if room.tv["pause"] and mtype!="kick":continue
                 if mtype=="arcade":
                     await room.arcade.receive(player_id,msg)
                     continue
@@ -948,6 +967,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room.team_notes.clear()
                     room.reacted_this_round.clear()
                     room.game_state = None
+                    room.tv["pulse"]=None
                     room.relay = RelayLobby()
                     room.seats = [s for s in room.seats if not s.get("replacement")]
                     await broadcast_room(room)
