@@ -2,31 +2,31 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="icon" href="/static/icon.svg"><style>
 *{box-sizing:border-box}body{margin:0;background:#050908;color:#fff8ea;font:24px Arial,sans-serif;overflow:hidden}
-#tv{width:1440px;height:810px;position:absolute;left:50%;top:50%;transform-origin:0 0;overflow:hidden;--felt:#11634e;--gold:#ffda92;background:radial-gradient(ellipse at 50% 39%,var(--felt),#091612 76%,#040a09)}
-#tv:before{content:'';position:absolute;inset:0;background:repeating-linear-gradient(35deg,#fff1 0 1px,transparent 1px 5px);opacity:.18}
+#tv{width:1440px;height:810px;position:absolute;left:0;top:0;-webkit-transform-origin:0 0;transform-origin:0 0;overflow:hidden;--felt:#11634e;--gold:#ffda92;background:#0e3d32;background:radial-gradient(ellipse at 50% 39%,var(--felt),#091612 76%,#040a09)}
+#tv:before{content:'';position:absolute;top:0;right:0;bottom:0;left:0;background:repeating-linear-gradient(35deg,#fff1 0 1px,transparent 1px 5px);opacity:.18}
 header,footer,.row,.tag,.pair{display:flex;align-items:center;justify-content:space-between}
 header,footer{position:absolute;left:42px;right:42px;z-index:4}
 header{top:25px;height:65px}footer{bottom:20px;font-size:21px;gap:25px;border-top:1px solid #ffffff38;padding-top:14px}
-header strong{font:bold 28px Georgia;color:var(--gold);letter-spacing:2px}
-small,.cap{font:bold 17px Arial;letter-spacing:3px;text-transform:uppercase;color:var(--gold)}
+header strong{font:bold 28px Georgia;color:#ffda92;color:var(--gold);letter-spacing:2px}
+small,.cap{font:bold 17px Arial;letter-spacing:3px;text-transform:uppercase;color:#ffda92;color:var(--gold)}
 #room{letter-spacing:5px;font-weight:900;font-size:29px}
-#stage,#layer,#splash,#effects{position:absolute;inset:0}
+#stage,#layer,#splash,#effects{position:absolute;top:0;right:0;bottom:0;left:0}
 #layer,#splash,#effects{pointer-events:none;z-index:6}
 #effects{z-index:8}#splash{z-index:10;pointer-events:auto}
 #splash[hidden]{display:none}
-.scene,#splash{display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:22px;position:absolute;inset:0}
-#layer .scene,#splash{background:radial-gradient(ellipse,#124438fa,#04110efa)}
-h1,h2,p{margin:0}h1{font:bold 68px Georgia;color:var(--gold);animation:rise .5s both}h2{font-size:38px}p{color:#d5e4dc;font-size:25px;line-height:1.4}
-.panel{background:linear-gradient(145deg,#1b2826ec,#0b1516ee);border:1px solid #e3c38277;border-radius:24px;box-shadow:0 14px 45px #0004;padding:27px}
-.pair{gap:30px}.pair>.panel{width:490px;height:355px;display:grid;align-content:center;gap:18px;justify-items:center}
+.scene,#splash{display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:22px;position:absolute;top:0;right:0;bottom:0;left:0}
+#layer .scene,#splash{background:#092a22;background:radial-gradient(ellipse,#124438fa,#04110efa)}
+h1,h2,p{margin:0}h1{font:bold 68px Georgia;color:#ffda92;color:var(--gold);animation:rise .5s both}h2{font-size:38px}p{color:#d5e4dc;font-size:25px;line-height:1.4}
+.panel{background:#14201f;background:linear-gradient(145deg,#1b2826ec,#0b1516ee);border:1px solid #e3c38277;border-radius:24px;box-shadow:0 14px 45px #0004;padding:27px}
+.pair{gap:30px}.pair>.panel{width:490px;height:355px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px}
 img{border-radius:12px;width:205px}
 input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px solid #ffffff40;background:#14231f;padding:13px 21px;border-radius:14px}input{text-transform:uppercase;letter-spacing:5px;text-align:center;width:205px}button.primary{color:#291e08;background:#ffda92}
 #tools{position:fixed;bottom:0;left:0;right:0;display:flex;gap:8px;justify-content:center;opacity:0;transition:opacity .25s;z-index:20;padding:8px}
 #tools button,#tools label{font-size:16px}#tools.visible,#tools:focus-within{opacity:1}
-#felt{position:absolute;left:98px;top:128px;width:1244px;height:568px;border-radius:50%;background:radial-gradient(ellipse,#ffffff0b 0%,transparent 45%,#0005),var(--felt);border:5px solid #d8ab62;box-shadow:0 0 0 12px #281813,0 0 0 21px #76452e,0 0 0 25px #2b1a12,0 0 0 27px #c5a370,0 28px 69px 35px #010504ad,inset 0 5px 40px #0009}
-#felt:after{content:'';position:absolute;inset:24px;border-radius:50%;border:2px dashed #ffde9859}
+#felt{position:absolute;left:98px;top:128px;width:1244px;height:568px;border-radius:50%;background:#11634e;background:radial-gradient(ellipse,#ffffff0b 0%,transparent 45%,#0005),var(--felt);border:5px solid #d8ab62;box-shadow:0 0 0 12px #281813,0 0 0 21px #76452e,0 0 0 25px #2b1a12,0 0 0 27px #c5a370,0 28px 69px 35px #010504ad,inset 0 5px 40px #0009}
+#felt:after{content:'';position:absolute;top:24px;right:24px;bottom:24px;left:24px;border-radius:50%;border:2px dashed #ffde9859}
 #felt:before{content:'♠　　　　　　　 ♠';text-align:center;white-space:pre;color:#ffe3a614;font-size:85px;position:absolute;top:206px;left:0;right:0}
-#turn{position:absolute;top:13px;text-align:center;width:100%;font:bold 43px Arial;color:var(--gold)}
+#turn{position:absolute;top:13px;text-align:center;width:100%;font:bold 43px Arial;color:#ffda92;color:var(--gold)}
 #turn span{display:block;color:white;font-size:21px;margin-top:4px}
 #centre,.seat,.suit{position:absolute;transform:translate(-50%,-50%);text-align:center}
 #centre{left:50%;top:386px;display:flex;align-items:center;gap:27px}
@@ -36,7 +36,7 @@ input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px s
 .tag{border-radius:50px;font:bold 23px Arial;padding:7px 9px;background:linear-gradient(#253433,#0a1212);border:2px solid #e5cea269;box-shadow:0 6px 13px #0008;gap:6px}
 .tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag b,.tag i{border-radius:50%;min-width:42px;line-height:42px;background:#ffffff1c;font:bold 27px/42px Arial}
-.tag i{background:var(--avatar);color:#fff;font: bold 22px/42px Georgia}
+.tag i{background:#376152;background:var(--avatar);color:#fff;font: bold 22px/42px Georgia}
 .active .tag{background:linear-gradient(#ffe9b0,#e8b458);color:#261804;border-color:#fff1bb;box-shadow:0 0 28px #ffda7866}
 .active .tag b{background:#321e10;color:white}
 .alert{position:absolute;top:100%;left:50%;transform:translateX(-50%);border-radius:15px;white-space:nowrap;background:#ae2338;color:white;font:bold 16px Arial;padding:5px 13px}
@@ -44,9 +44,9 @@ input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px s
 .card{display:inline-flex;position:relative;flex:none;width:var(--w);height:calc(var(--w)*1.42);background:#fffdf3;border-radius:9%;color:#141d26;box-shadow:0 5px 13px #0008,inset 0 0 0 1px #0002;font:bold calc(var(--w)*.45) Georgia;align-items:center;justify-content:center}
 .card em{position:absolute;top:5%;left:7%;font:bold calc(var(--w)*.22) Arial}
 .card.red{color:#c01f37}
-.card.back{background:repeating-linear-gradient(45deg,#fff2 0 1px,transparent 1px 7px),repeating-linear-gradient(-45deg,#fff2 0 1px,transparent 1px 7px),#16325a;border:3px solid ivory;box-shadow:inset 0 0 0 3px #112843,inset 0 0 0 4px #e3c27b,0 5px 9px #0008;color:#efd392}
+.card.back{background:#16325a;background:repeating-linear-gradient(45deg,#fff2 0 1px,transparent 1px 7px),repeating-linear-gradient(-45deg,#fff2 0 1px,transparent 1px 7px),#16325a;border:3px solid ivory;box-shadow:inset 0 0 0 3px #112843,inset 0 0 0 4px #e3c27b,0 5px 9px #0008;color:#efd392}
 .fan+.tag{position:relative}.played{transform:rotate(7deg)}.played.fly{animation:drop .46s both}
-.row{width:690px;padding:10px 18px;border-bottom:1px solid #fff2;gap:24px}.row b{color:var(--gold)}
+.row{width:690px;padding:10px 18px;border-bottom:1px solid #fff2;gap:24px}.row b{color:#ffda92;color:var(--gold)}
 .tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:20px;width:1230px}.tiles.single{grid-template-columns:1fr;width:770px}.tile{min-height:200px;display:grid;align-content:center;gap:13px}
 .tile .row{width:100%;font-size:21px;padding:5px}.tile h2{font-size:32px}
 .sig{font:italic bold 54px Georgia;position:absolute;color:#d49821;text-shadow:1px 2px #6b4008;transform:rotate(-15deg);animation:ink 2s both}
@@ -55,10 +55,35 @@ input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px s
 @keyframes replay{from{transform:translate(-200px,470px) rotate(-24deg);opacity:0}to{transform:rotate(6deg)}}
 @keyframes flip{from{transform:rotateY(90deg)}}.show .card{animation:flip .5s both}
 @keyframes shine{50%{text-shadow:0 0 65px #ffdc8d;transform:scale(1.15)}}
-</style></head><body><div id="tv">
+.pair>.panel{margin:0 8px}.pair>.panel>*{margin:4px 0}.scene>*,#splash>*{margin-top:6px;margin-bottom:6px}
+#compat{display:none;position:absolute;left:15%;right:15%;top:55%;text-align:center;color:white;font:26px Arial;z-index:12}
+#tv.error #splash{display:none}#tv.error #compat{display:block}
+@supports not (display:grid){.tiles{display:flex;flex-wrap:wrap}.tile{width:48%;margin:1%}.single .tile{width:98%}}
+</style></head><body><div id="tv"><div id="compat">Arena could not start in this browser. Reload the page or open /tv on a laptop connected by HDMI.</div>
+<script>
+(function(){
+ var box=document.getElementById('tv');
+ function fit(){
+  var w=document.documentElement.clientWidth||window.innerWidth||1440;
+  var h=document.documentElement.clientHeight||window.innerHeight||810;
+  var scale=Math.min(w/1440,h/810);
+  box.style.left=Math.max(0,Math.floor((w-1440*scale)/2))+'px';
+  box.style.top=Math.max(0,Math.floor((h-810*scale)/2))+'px';
+  box.style.webkitTransform=box.style.transform='scale('+scale+')';
+ }
+ fit();
+ window.addEventListener('resize',fit,false);
+ window.addEventListener('orientationchange',fit,false);
+ window.addEventListener('pageshow',fit,false);
+ document.addEventListener('fullscreenchange',fit,false);
+ document.addEventListener('webkitfullscreenchange',fit,false);
+ setTimeout(fit,300);setTimeout(fit,1500);
+ setTimeout(function(){if(!window.arenaLoaded)box.className='error';},9000);
+})();
+</script>
 <header><strong>♠ BLACKJACK <span style="color:white">ARENA</span></strong><div id="room"></div></header>
 <div id="stage"></div><footer><small id="stamp">Big Screen</small><div id="news">Connecting…</div><b id="clock"></b></footer>
 <div id="layer"></div><div id="effects"></div>
 <div id="splash"><div style="font-size:138px;color:#ffda92;animation:shine 2s infinite">♠</div><h1>BLACKJACK ARENA</h1><button id="skip" class="primary">Enter Arena · Enable sound</button></div></div>
 <div id="tools"><button id="full">Full screen</button><button id="sound">Enable sound</button><label>Choose music<input hidden type="file" multiple accept="audio/*" id="files"></label><button id="music">Play / pause</button><button id="exit">Leave screen</button></div>
-<audio id="player"></audio><script src="/static/tv.js"></script></body></html>
+<audio id="player"></audio><script src="/static/tv.js?v=fit2"></script></body></html>
