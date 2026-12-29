@@ -108,6 +108,7 @@ class Room:
         self.thinking_cue: Optional[str] = None
         self.ai_task: Optional[asyncio.Task] = None
         self.timer_task: Optional[asyncio.Task] = None
+        self.voice_task = None
         self.xray_task: Optional[asyncio.Task] = None
         self.turn_deadline_ms: Optional[int] = None
         self.turn_started_ms: float = time.time() * 1000.0
@@ -136,6 +137,8 @@ class Room:
         self.thinking_cue = None
 
     def cancel_timer(self):
+        if self.voice_task and self.voice_task is not asyncio.current_task():self.voice_task.cancel()
+        self.voice_task=None
         if self.timer_task and self.timer_task is not asyncio.current_task() and not self.timer_task.done():
             self.timer_task.cancel()
         self.timer_task = None
@@ -562,12 +565,25 @@ def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
         room.ai_task = asyncio.create_task(_run_ai_turn(room, extra_buffer))
     else:
         timer_sec = int(st["config"].get("turnTimerSeconds", 0) or 0)
+        if timer_sec==0 or timer_sec>=30:
+            room.voice_task=asyncio.create_task(quiet_turn(room,st['turnNumber'],hold))
         if timer_sec >= 5:
             room.turn_deadline_ms = int(time.time() * 1000) + hold + timer_sec * 1000
             if timer_sec>=20 and random.random()<.2:
                 background(voice_warning(room,st["turnNumber"],room.turn_deadline_ms))
             room.timer_task = asyncio.create_task(_run_turn_timer(room, st["turnNumber"], st["eventCounter"], timer_sec + hold/1000))
 
+
+async def quiet_turn(room,turn,hold):
+    # Only one prompt on a long turn, even if the player goes away.
+    await asyncio.sleep(20+hold/1000)
+    g=room.game_state
+    if not g or g['phase']!='PLAYING' or g['turnNumber']!=turn or room.tv['pause']:return
+    if room.turn_deadline_ms and room.turn_deadline_ms-arena.now()<4500:return
+    if arena.now()-room.voice.last<20000:return
+    seq=room.voice.seq
+    room.voice.say([(0,'anytime here mortgage')])
+    if room.voice.seq!=seq:await broadcast_room(room)
 
 async def voice_warning(room,turn,deadline):
     delay=random.choice([5,10])

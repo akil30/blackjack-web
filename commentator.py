@@ -5,7 +5,7 @@ from collections import deque
 
 BOARD = 'job anytime dear bag decision here ruthless fire like game mortgage deck'.split()
 JOKES = set('showup friendships present nobody nothing deck screen ending dear bag collector soon options notyou break down thought job forget game confidence here mortgage anytime thinking unnecessary personal leave carry survived'.split())
-DEFAULTS=dict(enabled=True,level=80,frequency=1,jokes=True,lobby=True,play=True,results=True,duck=True)
+DEFAULTS=dict(enabled=True,level=90,frequency=2,jokes=True,lobby=True,play=True,results=True,duck=True)
 
 def now():
     return int(time.time()*1000)
@@ -17,7 +17,7 @@ class Voice:
         self.recent=deque(maxlen=12)
         self.jokes=set()
         self.minutes=deque()
-        self.last=0
+        self.last=now()
         self.manual=0
         self.seq=0
         self.members=set()
@@ -52,12 +52,13 @@ class Voice:
         stamp=now()
         freq=c['frequency']
         if group=='play' and not freq and not major:return
+        quiet=group=='play' and stamp-self.last>=20000 and freq>0
         if priority==1:
-            if stamp-self.last<[35000,20000,11000,5500][freq]:return
+            if stamp-self.last<[25000,12000,7000,3000][freq]:return
             while self.minutes and self.minutes[0]<=stamp-60000:self.minutes.popleft()
-            if len(self.minutes)>=[1,2,4,8][freq]:return
-        if priority==2 and stamp-self.last<5000:return
-        if chance<1 and random.random()>=chance*[.8,1,1.45,2][freq]:return
+            if len(self.minutes)>=[2,5,8,15][freq]:return
+        if priority==2 and stamp-self.last<3000:return
+        if chance<1 and not quiet and random.random()>=chance*[.6,.8,1,1.5][freq]:return
         clips=[]
         for delay,options in lines:
             key=self.pick(options,group=='manual')
@@ -71,7 +72,7 @@ class Voice:
     def lobby(self):
         ids={p['id'] for p in self.room.seats}
         if self.members and ids-self.members and not self.room.game_state:
-            self.say([(0,'full' if len(ids)==8 else 'challenger showup interesting')],'lobby',2 if len(ids)==8 else 1,1 if len(ids)==8 else .5)
+            self.say([(0,'full' if len(ids)==8 else 'challenger showup interesting')],'lobby',3 if len(ids)==8 else 1,1 if len(ids)==8 else .5)
         self.members=ids
 
     def button(self,i):
@@ -86,8 +87,8 @@ class Voice:
             self.hits.append((fx['time'],fx['target']))
             repeated=len(self.hits)==3 and self.hits[0][0]>now()-18000 and len({p for _,p in self.hits})==1
             line='leave' if repeated else ['hit','egg','snail','laugh','clap','personal','','','unnecessary','ice','fire',''][fx['index']]
-            if line:self.say([(0,line)],chance=.4 if repeated else .1)
-        elif a=='pair':self.say([(0,'live welcome')],'lobby',3)
+            if line:self.say([(0,line)],chance=.75 if repeated else .4)
+        elif a=='pair':self.say([(0,'welcome')],'lobby',3)
         elif a=='pause':
             self.silence()
             self.say([(0,'business return' if self.room.tv['resume'] else 'pause drinks')],'lobby',3)
@@ -98,17 +99,17 @@ class Voice:
             lines.extend([(13200,'survived'),(18600,'until'),(24900,'goodnight')])
             self.say(lines,'results',4)
         elif a in ('live','disconnect'):self.silence()
-        elif a in ('stats','highlights','replay','board'):
+        elif a=='replay' and self.room.recorder.events:self.say([(0,'again slow')],'results',4)
+        elif a in ('stats','highlights','board'):
             self.say([(0,dict(stats='stats',highlights='chaos reel',replay='again slow',board='standings')[a])],'results',2)
 
     def turn(self,old,g,timeout=False):
         if old is None:
             self.silence()
-            self.jokes.clear()
+            if g.get('roundNumber',1)==1:self.jokes.clear()
+            self.minutes.clear()
             self.hits.clear()
-            if self.cfg['frequency']==0 or random.random()<.45:
-                self.say([(0,'begin deal seven underway')],'lobby',3)
-            else:self.say([(0,'three'),(1000,'two'),(2000,'one'),(3000,'go')],'lobby',3)
+            self.say([(0,'three'),(1000,'two'),(2000,'one'),(3000,'deal')],'lobby',3)
             return
         if g is old:return
         if old['eventCounter']==g['eventCounter'] and g['phase']!='MATCH_OVER':return
@@ -124,37 +125,43 @@ class Voice:
             metric=self.room.recorder.metrics.get(g['matchWinnerId'],{})
             title='comeback brink' if metric.get('peakHand',0)>=15 else 'winner over finish done amazing how champion'
             lines=[(0,title)]
-            if self.cfg['frequency'] and (g.get('scene') or {}).get('kind')=='win':
-                lines.append(random.choice([(4200,'slow moment again'),(10200,'signed'),(14600,'bow'),(17400,'chaos reel')]))
+            if (g.get('scene') or {}).get('kind')=='win':
+                lines.append((4200,'slow moment again'))
+                if self.cfg['frequency']>=2:
+                    lines.append(random.choice([(10200,'signed'),(14600,'bow'),(17400,'chaos reel')]))
             self.say(lines,'results',5)
             return
         if timeout:return self.say([(0,'timeout')],chance=.35)
-        if event=='KNOCKING_PENALTY':return self.say([(0,'forgot job forget close haunt')],priority=2,chance=.85)
-        if event=='WRONG_CARD_PENALTY':return self.say([(0,'wrong try no bounce game confidence')],chance=.35)
+        if event=='KNOCKING_PENALTY':return self.say([(0,'forgot job forget close haunt')],priority=3,major=True)
+        if event=='WRONG_CARD_PENALTY':return self.say([(0,'wrong try no bounce game confidence')],chance=.70)
         if event=='BATON':
             incoming=next((p for p in g['players'] if p['id']==g['lastEvent'].get('incomingId')),{})
             final=not any(p.get('relayStatus')=='waiting' and p.get('teamId')==incoming.get('teamId') for p in g['players'])
             return self.say([(0,'baton finalleg' if final else 'baton')],priority=2,chance=.75,major=True)
         if event=='CANCELLED':
-            return self.say([(0,'perfect nothing save saved' if prev>=10 else 'red cancel today saved')],priority=2 if prev>=10 else 1,chance=.9 if prev>=10 else .2,major=prev>=10)
+            return self.say([(0,'perfect nothing save saved' if prev>=10 else 'red cancel today saved')],priority=3 if prev>=10 else 1,chance=1 if prev>=10 else .65,major=prev>=10)
         if action=='DRAW':
             if prev>=10:
                 return self.say([(0,'collector' if before.get('hasKnocked') else 'picked bag enjoy options soon dear')],priority=2,chance=.85,major=True)
+            if prev>=5:return self.say([(0,'picked enjoy dear')],chance=.45)
             if not prev and not before.get('isAi') and now()-self.room.turn_started_ms>=15000:
-                return self.say([(0,'thinking')],chance=.55)
+                return self.say([(0,'thinking')],chance=.75)
             return
         if stack>prev and stack>=10:
             exact='plus'+str(stack) if stack in (10,15,20,25,30) else ''
-            return self.say([(0,exact or ('madness deck screen ending' if stack>=20 else 'stack nobody escalated'))],priority=2 if exact else 1,chance=.8 if exact else .35,major=True)
+            return self.say([(0,exact or ('madness deck screen ending' if stack>=20 else 'stack nobody escalated'))],priority=3 if exact else 1,chance=1 if exact else .55,major=True)
         if event=='KNOCKING' or any(x['hasKnocked'] and not y['hasKnocked'] for x,y in zip(g['players'],old['players'])):
             count=sum(p['hasKnocked'] for p in g['players'])
-            return self.say([(0,'double race' if count==2 else 'anybody race' if count>2 else 'knock somebody away stop')],chance=.75 if count>1 else .5)
+            return self.say([(0,'double race' if count==2 else 'anybody race' if count>2 else 'knock somebody away stop')],priority=3 if count>=2 else 2,chance=1 if count>=2 else .9,major=count>=2)
         if n>=3:
             words={3:'combo3 combo',4:'combo4 combo',5:'combo5 whatcombo'}.get(n,'whatcombo waiting combo')
             if g['config']['teamMode']:words+=' teamwork effort'
-            return self.say([(0,words)],chance=.2 if n==3 else .4 if n==4 else .75)
+            return self.say([(0,words)],priority=3 if n>=5 else 1,chance=.55 if n==3 else .8 if n==4 else 1,major=n>=5)
         if stack>prev:
             words='sender stack nobody' if prev else 'plus2 present begins' if stack==2 else 'plus5 black nasty ruthless' if stack==5 else 'stack'
-            return self.say([(0,words)],chance=.2 if stack-prev==5 else .1)
+            return self.say([(0,words)],chance=.65 if stack-prev==5 else .35)
+        if event=='SUIT_CHANGE' and g.get('awaitingSuitChoice'):return
         words={'REVERSE':'reverse other thought','MISS_A_GO':'miss notyou break down','COVER_KING':'king','SUIT_CHANGE':'ace change '+g['activeSuit']}.get(event)
-        if words:self.say([(0,words)],chance=.10)
+        if words:return self.say([(0,words)],chance=.40 if event=='MISS_A_GO' else .35)
+        if action=='PLAY' and n and not g.get('awaitingSuitChoice'):
+            self.say([(0,'nice like plan decision changes' if n==1 else 'combo nice like waiting')],chance=.08 if n==1 else .32)

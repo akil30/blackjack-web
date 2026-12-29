@@ -12,7 +12,7 @@ screens={}
 def setup(room):
     room.screen=None
     room.stream=secrets.token_urlsafe(24)
-    room.tv=dict(quality=1,effects=[],theme=0,camera=0,layout=0,table=0,sound=True,fun=True,ranks=True,
+    room.tv=dict(quality=1,effects=[],theme=0,camera=0,layout=0,table=0,master=True,reactionSound=True,sound=True,fun=True,ranks=True,
                  pause=0,resume=0,remaining=None,pulse=None,effect=None)
     room.ready=set()
     room.voice=Voice(room)
@@ -186,9 +186,9 @@ def register(app,rooms,origin,static,broadcast,schedule,timer):
             else:
                 await r.sockets[p].send_json(dict(type='error',message='Wait for the animation to finish.'))
                 return
-        elif a in ('sound','fun','ranks') and type(v)==bool:t[a]=v
+        elif a in ('master','reactionSound','sound','fun','ranks') and type(v)==bool:t[a]=v
         elif a in ('theme','camera','layout','table','quality') and type(v)==int and 0<=v<dict(quality=4,theme=6,camera=3,layout=4,table=20)[a]:t[a]=v
-        elif a in ('board','stats','highlights','replay','party','fireworks','night','live','music','song','volume','arcade'):
+        elif a in ('board','stats','highlights','replay','party','fireworks','night','live','music','song','volume','arcade','testTV'):
             if a=='volume' and (type(v)!=int or not 0<=v<=100):return
             t['pulse']=dict(kind=a,time=now(),value=v if a=='volume' else None)
         else:return

@@ -18,11 +18,22 @@ class CommentaryTests(unittest.TestCase):
             for i in range(60):self.v.turn(state(i),state(i+1))
         self.assertIsNone(self.room.tv['speech'])
 
+    def test_silence(self):
+        self.v.last=1000000
+        with patch('commentator.random.random',return_value=.99):
+            with patch('commentator.now',return_value=1019999):
+                self.v.turn(state(1),state(2))
+                self.assertIsNone(self.room.tv['speech'])
+            with patch('commentator.now',return_value=1020000):
+                self.v.turn(state(2),state(3))
+                self.assertIsNotNone(self.room.tv['speech'])
+
     def test_limits(self):
+        self.v.last=0
         for i in range(60):
             with patch('commentator.now',return_value=1000000+1000*i):
                 self.v.say([(0,'knock')])
-        self.assertEqual(list(self.v.minutes),[1000000,1020000])
+        self.assertEqual(list(self.v.minutes),list(range(1000000,1056000,7000)))
 
     def test_manual(self):
         self.assertTrue(self.v.button(0))
