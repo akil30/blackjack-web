@@ -665,6 +665,7 @@
   function resetRoom() {
     cinema.end()
     state.room = null;
+    window.announcer?.clear();
     arenaUI.close();
     state.lastRoomCode = "";
     state.showRoom = state.showPowerModal = state.showRecent = false;
@@ -1786,6 +1787,7 @@
     byId("btn-sound")?.addEventListener("click", () => {
       state.soundEnabled = !state.soundEnabled;
       window.soundFX.enabled = state.soundEnabled;
+      arenaUI.syncVoice();
       render();
     });
 

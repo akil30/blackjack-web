@@ -20,12 +20,14 @@ function card(c,w,cls,style){if(w===undefined)w=108;if(cls===undefined)cls='';if
  var pair=Array.isArray(c)?c:[c&&c.rank,c&&c.suit],rank=pair[0],suit=pair[1]
  return '<div class="card '+(c?(['HEARTS','DIAMONDS'].indexOf(suit)>=0?'red':''):'back')+' '+cls+'" style="width:'+w+'px;height:'+(w*1.42)+'px;font-size:'+(w*.45)+'px;--w:'+w+'px;'+style+'">'+(c?'<em style="font-size:'+(w*.22)+'px">'+esc(rank)+symbols[suit]+'</em>'+symbols[suit]:'♠')+'</div>'
 }
-function audio(){try{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();$('sound').textContent='Sound ready'}catch(err){}}
+function audio(){if(!watch&&window.announcer){if(!data)announcer.prepare();else announcer.unlock()}
+ $('soundPrompt').hidden=true;
+ try{ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();$('sound').textContent='Sound ready'}catch(err){}}
 function ping(freq){
  if(!ctx||!data||!data.settings.sound)return
  var osc=ctx.createOscillator(),gain=ctx.createGain()
  osc.frequency.value=freq;gain.gain.value=.055;gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+.3)
- osc.connect(gain).connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.32)
+ osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.32)
 }
 var music=$('player')
 function play(){if(!music.src)return;var playing=music.play();if(playing&&playing.catch)playing.catch(function (){$('music').textContent='Click to play music';tools()})}
@@ -39,8 +41,9 @@ $('exit').onclick=function (){quit=true;if(socket)socket.close();location.assign
 function tools(){if(watch)return;$('tools').className='visible';clearTimeout(hide);hide=setTimeout(function (){return $('tools').className='';},3500)}
 document.onmousemove=tools;document.ontouchstart=tools
 $('skip').onclick=function (){audio();$('splash').hidden=true}
-setTimeout(function (){return $('splash').hidden=true;},2700)
-if(watch){$('tools').hidden=true;$('tools').style.display='none';$('splash').hidden=true}
+setTimeout(function (){$('splash').hidden=true;if(!watch&&!ctx)$('soundPrompt').hidden=false;},2700)
+$('soundPrompt').onclick=audio;
+if(watch){$('soundPrompt').hidden=true;$('tools').hidden=true;$('tools').style.display='none';$('splash').hidden=true}
 function pairing(pin){
  $('news').textContent='Open '+location.host+' on your phone  •  Select Arena in your room'
  put('stage',scene('Big screen  /  Connect a room','Bring the table to your TV',
@@ -57,6 +60,8 @@ function connect(){
   if(d.pin){pairing(d.pin);return}
   if(data&&(!data.game!==!d.game||d.game&&d.game.scene&&d.game.scene.kind==='deal'&&(data.game&&data.game.scene&&data.game.scene.start)!==d.game.scene.start))mode=''
   offset=d.now-Date.now();data=d
+  if(!watch&&d.settings.voice&&!d.settings.voice.enabled)$('soundPrompt').hidden=true;
+  if(window.announcer&&!watch)announcer.update(d.settings,d.now,true,music)
   d.seats.forEach(function (p){if(seen.indexOf(p.id)<0){if(seen.length&&!d.game){arrivalTime=now();arrived=esc(p.name)}seen.push(p.id)}})
   $('room').textContent=d.code
   $('tv').style.setProperty('--felt',colors[d.settings.theme])
@@ -66,7 +71,7 @@ function connect(){
    if(now()-pulse<4500||['night','arcade'].indexOf(act.kind)>=0){
     if(act.kind==='music')$('music').click()
     else if(act.kind==='song')next()
-    else if(act.kind==='volume')music.volume=act.value/100
+    else if(act.kind==='volume'){if(window.announcer)announcer.music(act.value/100);else music.volume=act.value/100}
     else if(['party','fireworks'].indexOf(act.kind)>=0)party(act.kind==='fireworks')
     else{mode=act.kind;start=pulse}
    }
@@ -76,7 +81,7 @@ function connect(){
   if(fx&&effect!==fx.time){effect=fx.time;if(now()-effect<2800)react(fx)}
  }
  socket.onclose=function (){
-  if(quit)return
+  if(window.announcer)announcer.clear();if(quit)return
   data=null;lastView='';mode='';put('layer','');put('room','');put('news','')
   put('stage',scene('Blackjack Arena',watch?'Broadcast ended':'Screen disconnected',watch?'<p>Return to your hand and reopen Watch Arena.</p>':'<p>Getting a new pairing code…</p>'))
   if(!watch)setTimeout(function (){return location.replace('/tv');},3200)
