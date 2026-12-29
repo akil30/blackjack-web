@@ -176,6 +176,7 @@ class Room:
             new_state["playedCards"] = (new_state["discardPile"][len(prev_state["discardPile"]):]
                                         if prev_state and new_state.get("lastActionKind") == "PLAY" else [])
         self.recorder.update(self,prev_state,new_state,timeout)
+        self.voice.turn(prev_state,new_state,timeout)
         # Track peak hand size for Comeback Kid award
         for p in new_state["players"]:
             name = p["name"]
@@ -460,6 +461,7 @@ async def deal_blackjack(room,lineup):
 
 
 async def broadcast_room(room: Room):
+    room.voice.lobby()
     dead: List[tuple[str, WebSocket]] = []
     for pid, ws in list(room.sockets.items()):
         try:
@@ -562,8 +564,19 @@ def schedule_turn_handlers(room: Room, extra_buffer: float = 0.45):
         timer_sec = int(st["config"].get("turnTimerSeconds", 0) or 0)
         if timer_sec >= 5:
             room.turn_deadline_ms = int(time.time() * 1000) + hold + timer_sec * 1000
+            if timer_sec>=20 and random.random()<.2:
+                background(voice_warning(room,st["turnNumber"],room.turn_deadline_ms))
             room.timer_task = asyncio.create_task(_run_turn_timer(room, st["turnNumber"], st["eventCounter"], timer_sec + hold/1000))
 
+
+async def voice_warning(room,turn,deadline):
+    delay=random.choice([5,10])
+    await asyncio.sleep(max(0,deadline/1000-time.time()-delay))
+    g=room.game_state
+    if not g or g["turnNumber"]!=turn or deadline!=room.turn_deadline_ms or room.tv["pause"]:return
+    prev=room.voice.seq
+    room.voice.say([(0,"five tick" if delay==5 else "ten here anytime mortgage")])
+    if room.voice.seq!=prev:await broadcast_room(room)
 
 async def _run_turn_timer(room: Room, expected_turn: int, expected_event: int, seconds: float):
     try:
@@ -967,6 +980,7 @@ async def websocket_endpoint(ws: WebSocket):
                     room.team_notes.clear()
                     room.reacted_this_round.clear()
                     room.game_state = None
+                    room.voice.silence()
                     room.tv["pulse"]=None
                     room.relay = RelayLobby()
                     room.seats = [s for s in room.seats if not s.get("replacement")]

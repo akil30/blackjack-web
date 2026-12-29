@@ -3,6 +3,7 @@ import asyncio, secrets, time
 from fastapi import WebSocket, WebSocketDisconnect, Request
 from fastapi.responses import FileResponse, Response
 from match_notes import reel
+from commentator import Voice
 
 def now():
     return int(time.time()*1000)
@@ -14,6 +15,7 @@ def setup(room):
     room.tv=dict(theme=0,camera=0,layout=0,table=0,sound=True,fun=True,ranks=True,
                  pause=0,resume=0,remaining=None,pulse=None,effect=None)
     room.ready=set()
+    room.voice=Voice(room)
     room.tv_used=set()
     room.tv_since=now()
     room.tv_matches=room.tv_cards=0
@@ -157,6 +159,10 @@ def register(app,rooms,origin,static,broadcast,schedule,timer):
             r.tv_used.add(p)
             t['effect']=dict(index=v,target=msg['target'],sender=p,time=now())
         elif p!=r.host_id:return
+        elif a=='voice':
+            if not r.voice.config(v):return
+        elif a=='soundboard':
+            if not r.voice.button(v):return
         elif a=='pair':
             pin=str(v).strip().upper()
             if pin not in screens or screens[pin] is not None or r.screen:
@@ -184,6 +190,7 @@ def register(app,rooms,origin,static,broadcast,schedule,timer):
             if a=='volume' and (type(v)!=int or not 0<=v<=100):return
             t['pulse']=dict(kind=a,time=now(),value=v if a=='volume' else None)
         else:return
+        r.voice.action(a)
         await broadcast(r)
     return command
 
