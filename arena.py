@@ -12,7 +12,7 @@ screens={}
 def setup(room):
     room.screen=None
     room.stream=secrets.token_urlsafe(24)
-    room.tv=dict(theme=0,camera=0,layout=0,table=0,sound=True,fun=True,ranks=True,
+    room.tv=dict(quality=1,effects=[],theme=0,camera=0,layout=0,table=0,sound=True,fun=True,ranks=True,
                  pause=0,resume=0,remaining=None,pulse=None,effect=None)
     room.ready=set()
     room.voice=Voice(room)
@@ -34,6 +34,7 @@ def frame(r):
         fields='phase turnNumber eventCounter roundNumber currentPlayerIndex nextPlayerIndex activeSuit direction pendingDrawCount pendingSkipCount discardTop drawPileCount matchWinnerId matchWinnerTeamId lastActorId lastActionKind playedCards'
         src=r.project_game_state('@arena')
         g={k:src[k] for k in fields.split()}
+        g['eventType']=(src['lastEvent'] or {}).get('type','')
         g['event']=(src['lastEvent'] or {}).get('title','')
         g['players']=[{k:p[k] for k in 'id name connected teamId cardCount points hasKnocked isEliminated relayStatus'.split() if k in p} for p in src['players']]
         scene=src.get('scene') or {}
@@ -158,6 +159,7 @@ def register(app,rooms,origin,static,broadcast,schedule,timer):
             if type(v)!=int or not 0<=v<12 or msg.get('target') not in [x['id'] for x in st['players']]:return
             r.tv_used.add(p)
             t['effect']=dict(index=v,target=msg['target'],sender=p,time=now())
+            t['effects']=[x for x in t['effects'] if now()-x['time']<2800][-7:]+[t['effect']]
         elif p!=r.host_id:return
         elif a=='voice':
             if not r.voice.config(v):return
@@ -185,7 +187,7 @@ def register(app,rooms,origin,static,broadcast,schedule,timer):
                 await r.sockets[p].send_json(dict(type='error',message='Wait for the animation to finish.'))
                 return
         elif a in ('sound','fun','ranks') and type(v)==bool:t[a]=v
-        elif a in ('theme','camera','layout','table') and type(v)==int and 0<=v<dict(theme=6,camera=3,layout=4,table=20)[a]:t[a]=v
+        elif a in ('theme','camera','layout','table','quality') and type(v)==int and 0<=v<dict(quality=4,theme=6,camera=3,layout=4,table=20)[a]:t[a]=v
         elif a in ('board','stats','highlights','replay','party','fireworks','night','live','music','song','volume','arcade'):
             if a=='volume' and (type(v)!=int or not 0<=v<=100):return
             t['pulse']=dict(kind=a,time=now(),value=v if a=='volume' else None)
