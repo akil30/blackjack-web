@@ -27,6 +27,9 @@ def status(r,p):
                 stream=r.stream if p not in r.watchers else None)
 
 def frame(r):
+    lab=getattr(r,"lab",None)
+    if lab:
+        r=lab.table
     st=r.visual or r.game_state
     g=None
     if st:
@@ -37,6 +40,17 @@ def frame(r):
         g['eventType']=(src['lastEvent'] or {}).get('type','')
         g['event']=(src['lastEvent'] or {}).get('title','')
         g['players']=[{k:p[k] for k in 'id name connected teamId cardCount points hasKnocked isEliminated relayStatus'.split() if k in p} for p in src['players']]
+        if lab:
+            g["demo"]=True
+            g["reveal"]=lab.reveal
+            g["paused"]=lab.paused
+            g["speed"]=lab.speed
+            if lab.reveal:
+                for dest,p in zip(g["players"],st["players"]):dest["hand"]=p["hand"]
+            if lab.thinking:
+                note=lab.note if lab.note and not lab.paused else lab.last
+                if note and lab.reveal:g["reason"]=note["name"]+" · "+note["choice"]+"   "+note["why"]
+                elif note and lab.last:g["reason"]=lab.last["name"]+" · "+lab.last["choice"]
         scene=src.get('scene') or {}
         g['scene']={k:scene[k] for k in ['kind','start','end'] if k in scene}
         if st['phase'] in ('MATCH_OVER','ROUND_OVER'):

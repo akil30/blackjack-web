@@ -16,6 +16,8 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 import accounts
 import arena
+import ai_lab
+from engine.ai_player import observe
 from arcade import Arcade, background
 from records import Recorder
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -72,6 +74,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 class Room:
     def __init__(self, code: str, host_id: str, host_name: str):
+        self.lab=None
         arena.setup(self)
         self.arcade=Arcade(self)
         self.code = code
@@ -119,6 +122,8 @@ class Room:
         self._reset_match_metrics()
 
     def _reset_match_metrics(self):
+        self.memory={}
+        self.decisions=[]
         self.recorder = Recorder()
         self.biggest_stack: Dict[str, int] = {}
         self.red_jack_cancels: Dict[str, int] = {}
@@ -178,6 +183,7 @@ class Room:
                 new_state["scene"] = None
             new_state["playedCards"] = (new_state["discardPile"][len(prev_state["discardPile"]):]
                                         if prev_state and new_state.get("lastActionKind") == "PLAY" else [])
+        observe(self.memory,prev_state,new_state)
         self.recorder.update(self,prev_state,new_state,timeout)
         self.voice.turn(prev_state,new_state,timeout)
         # Track peak hand size for Comeback Kid award
@@ -260,6 +266,8 @@ class Room:
         )
         return {
             "type": "room_state",
+            "lab": self.lab.view(viewer_id==self.host_id) if self.lab else None,
+            "aiReview": self.decisions if viewer_id==self.host_id and self.game_state and self.game_state["phase"]=="MATCH_OVER" else None,
             "tv":arena.status(self,viewer_id),
             "arcade":self.arcade.snapshot(viewer_id) if not self.game_state else None,
             "relay": self.relay.view(self, viewer_id) if self.config["matchFormat"] == "RELAY" and not self.game_state else None,
@@ -493,6 +501,9 @@ async def migrate_later(room, pid):
 def disconnect(room, pid):
     room.arcade.disconnected(pid)
     room.sockets.pop(pid, None)
+    if room.lab and not room.sockets:
+        room.lab.cancel()
+        room.lab=None
     room.team_notes.pop(pid, None)
     if room.watchers.pop(pid, None):
         return
@@ -516,6 +527,9 @@ async def remove_member(room, pid, kicked=False):
     room.arcade.leave(pid)
     sock = room.sockets.pop(pid, None)
     room.watchers.pop(pid, None)
+    if room.lab and not room.sockets:
+        room.lab.cancel()
+        room.lab=None
     if kicked and not (seat and seat["isAi"]):
         room.blocked.add(pid)
     if seat:
@@ -647,7 +661,9 @@ async def _run_ai_turn(room: Room, extra_buffer: float):
         if not cur["isAi"]:
             return
 
-        action = choose_ai_action(st)
+        reasoning={}
+        action = choose_ai_action(st,memory=room.memory,report=reasoning)
+        reasoning["round"]=st["roundNumber"]
         think_sec, cue = compute_thinking_time(st, action)
         room.thinking_bot_id = cur["id"]
         room.thinking_cue = cue
@@ -713,6 +729,9 @@ async def _run_ai_turn(room: Room, extra_buffer: float):
         else:
             room.game_state = draw_card(st)
 
+        if room.game_state is not st:
+            room.decisions.append(reasoning)
+            if len(room.decisions)>3500:del room.decisions[:500]
         room.record_turn_metrics(st, room.game_state)
         ev = room.game_state.get("lastEvent") if room.game_state else None
         is_power = bool(ev and ev.get("type") != "INFO")
@@ -885,6 +904,10 @@ async def websocket_endpoint(ws: WebSocket):
                 if mtype=="tv":
                     await arena_command(room,player_id,msg)
                     continue
+                if mtype=="exhibition":
+                    await ai_lab.command(room,player_id,msg,broadcast_room)
+                    continue
+                if room.lab and mtype!="kick":continue
                 if room.tv["pause"] and mtype!="kick":continue
                 if mtype=="arcade":
                     await room.arcade.receive(player_id,msg)
