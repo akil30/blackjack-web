@@ -51,7 +51,7 @@ function initArena(state,send,render,esc,toast){
      if(t.connected)html+=btn('disconnect','Disconnect TV')
     }
     html+=btn('mode',compact()?'Full Table':'Controller mode')+btn('watch','Watch Arena')
-   }else if(tab==='Display'&&h)html+='<p>Table theme</p>'+buttons('theme',['Royal Casino','Walnut','Midnight','Burgundy','Amethyst','Graphite'])+'<p>Camera</p>'+buttons('camera',['Overhead','Follow turn','Special zoom'])+toggle('ranks','Auto leaders')
+   }else if(tab==='Display'&&h)html+='<p>Table theme</p>'+buttons('theme',['Royal Casino','Walnut','Midnight','Burgundy','Amethyst','Graphite'])+'<p>Camera</p>'+buttons('camera',['Overhead','Follow turn','Special zoom'])+toggle('ranks','Auto leaders')+'<p>Table effects</p>'+buttons('quality',['Full','Balanced','Compatibility','Off'])
    else if(tab==='Audio'){
     const vc=t.voice
     html+=btn('local',state.soundEnabled?'Mute my phone':'Unmute my phone')+btn('phoneVoice','My commentary Â· '+(phoneOn()?'On':'Off'),phoneOn())

@@ -59,6 +59,18 @@ input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px s
 #compat{display:none;position:absolute;left:15%;right:15%;top:55%;text-align:center;color:white;font:26px Arial;z-index:12}
 #tv.error #splash{display:none}#tv.error #compat{display:block}
 @supports not (display:grid){.tiles{display:flex;flex-wrap:wrap}.tile{width:48%;margin:1%}.single .tile{width:98%}}
+
+#tension{position:absolute;pointer-events:none;top:0;bottom:0;left:0;right:0;z-index:3}
+#tension.pulse{box-shadow:inset 0 0 85px 15px #ff2929;animation:pressure 1.8s ease-in-out infinite alternate}
+#tension.tier1{box-shadow:inset 0 0 38px #fc3030}
+#tension.tier3{animation-duration:1.35s;box-shadow:inset 0 0 125px 20px #f21a26}
+#tension.tier4{animation-duration:1.1s;box-shadow:inset 0 0 135px 30px #fb0c20}
+#tension.tier5,#tension.tier6{animation-duration:.85s;box-shadow:inset 0 0 160px 40px #ff0920}
+@keyframes pressure{from{opacity:.24}to{opacity:.92}}
+.fxOff #stage *,.fxOff #layer *{animation:none!important;transition:none!important}
+.motion{line-height:1}
+.motion svg{overflow:visible}
+.motion.flight{line-height:0}
 </style></head><body><div id="tv"><div id="compat">Arena could not start in this browser. Reload the page or open /tv on a laptop connected by HDMI.</div>
 <script>
 (function(){
@@ -83,7 +95,7 @@ input,button,label{font: bold 22px Arial;cursor:pointer;color:white;border:1px s
 </script>
 <header><strong>♠ BLACKJACK <span style="color:white">ARENA</span></strong><div id="room"></div></header>
 <div id="stage"></div><footer><small id="stamp">Big Screen</small><div id="news">Connecting…</div><b id="clock"></b></footer>
-<div id="layer"></div><div id="effects"></div>
+<div id="tension"></div><div id="layer"></div><div id="effects"></div>
 <div id="splash"><div style="font-size:138px;color:#ffda92;animation:shine 2s infinite">♠</div><h1>BLACKJACK ARENA</h1><button id="skip" class="primary">Enter Arena · Enable sound</button></div></div>
 <button hidden style="position:fixed;right:1%;bottom:9%;z-index:14;font-size:16px" id="soundPrompt">Enable audio</button><div id="tools"><button id="full">Full screen</button><button id="sound">Enable sound</button><label>Choose music<input hidden type="file" multiple accept="audio/*" id="files"></label><button id="music">Play / pause</button><button id="exit">Leave screen</button></div>
-<audio id="player"></audio><script src="/static/commentary.js?v=1"></script><script src="/static/tv.js?v=voice1"></script></body></html>
+<audio id="player"></audio><script src="/static/commentary.js?v=1"></script><script src="/static/tv.js?v=fx2"></script></body></html>
