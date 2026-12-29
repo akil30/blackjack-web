@@ -458,6 +458,7 @@
         spawnFloatingReaction(data.playerId, data.emoji);
         return;
       }
+      if(data.type==="screen_request"){arenaUI.request(data.pin);return}
       if (data.type === "team_view") {
         const gs = state.room?.gameState;
         if (gs && gs.turnNumber === data.turn && gs.eventCounter === data.event) {
@@ -469,6 +470,7 @@
       if (data.type === "room_state") {
         const prevRoom = state.room;
         state.room = data;
+        arenaUI.update(data,prevRoom);
         sessionStorage.setItem("bj_watch", data.watching ? "1" : "0");
         if (prevRoom && data.hostId && prevRoom.hostId !== data.hostId) {
           const host = data.seats.find(p => p.id === data.hostId);
@@ -663,6 +665,7 @@
   function resetRoom() {
     cinema.end()
     state.room = null;
+    arenaUI.close();
     state.lastRoomCode = "";
     state.showRoom = state.showPowerModal = state.showRecent = false;
     state.selectedIds = [];
@@ -687,6 +690,7 @@
     }
   }
 
+  const arenaUI=initArena(state,send,render,escapeHtml,showToast);
   // Auto-reconnect if page refreshed mid-room
   if (state.lastRoomCode && (!initialRoomFromUrl || state.lastRoomCode === initialRoomFromUrl)) {
     connectWS();
@@ -836,6 +840,7 @@
             <button class="btn btn-success" id="btn-join" style="min-width:105px;">JOIN</button>
           </div>
           <button class="btn btn-ghost btn-full" id="btn-watch">WATCH GAME</button>
+          <a href="/tv" class="btn btn-ghost btn-full" style="text-align:center;text-decoration:none">📺 BIG SCREEN</a>
         </div>
       </div>
     `;
@@ -971,7 +976,7 @@
             ${room.watching ? `<button class="btn btn-success" id="take-seat" ${room.seats.length>=8?"disabled":""}>Take seat</button>` : ""}
             ${isHost ? `<button class="pill-btn" id="privacy">Spectators · ${cfg.openHands?"Open hands":"Hidden hands"}</button>` : ""}
           </div>
-          <span class="section-label">Share This Room</span>
+          ${arenaUI.bar(room)}<span class="section-label">Share This Room</span>
           <div class="room-code-box">
             <div>
               <div style="font-size:10px;color:var(--muted);font-weight:800;">ROOM CODE</div>
@@ -1234,7 +1239,7 @@
 
     // Constant side-gap dynamic overlap for 7+ cards
     const isLandscape = window.innerWidth > window.innerHeight && window.innerHeight <= 540;
-    const cardW = state.bigCards ? (isLandscape ? 68 : 92) : (isLandscape ? 56 : 72);
+    const cardW = arenaUI.compact()? (isLandscape?72:98) : state.bigCards ? (isLandscape ? 68 : 92) : (isLandscape ? 56 : 72);
     const defaultStep = cardW - (state.bigCards ? 22 : 18);
     const availW = Math.max(cardW, window.innerWidth - 24);
     const natW = me.hand.length <= 1 ? cardW : cardW + defaultStep * (me.hand.length - 1);
@@ -1341,7 +1346,7 @@
     const secsLeft = getTurnSecondsLeft();
 
     return `
-      <div class="table-root ${relay?"relay-table":""} ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
+      <div class="table-root ${arenaUI.compact()?"controller":""} ${relay?"relay-table":""} ${total>=7?"large-table":""} ${room.watching?"watch-mode":""}">
         <div class="table-top-band">
           <div class="corner-left">
             <button class="pill-btn" id="room-menu">☰ ${fmtTag} · ${room.watchers.length} watching</button>
@@ -1356,6 +1361,7 @@
           </div>
         </div>
 
+        ${arenaUI.bar(room)}
         ${relay?raceTracker(gs):""}
         <div class="turn-strip ${mine?"mine":""}" aria-live="polite">
           <strong>${mine?"YOUR TURN":escapeHtml(curPlayer.name.toUpperCase())+"’S TURN"}</strong>
@@ -1653,6 +1659,7 @@
             </div>
           ` : ""}
 
+          ${!room.watching?'<div class="tvbar"><button data-tv="panel">📺 Arena</button><button data-tv="watch">Watch Arena</button><button data-tv="ready" class="'+(room.tv.ready.includes(room.viewerId)?'on':'')+'">Ready ('+room.tv.ready.length+')</button></div>':""}
           <button class="pill-btn" id="end-room">Room & players</button>
           ${isHost ? `
             <div class="row" style="width:100%;margin-top:6px;">
@@ -2186,6 +2193,7 @@
     const scroll = root.querySelector(".screen-scroll")?.scrollTop || 0;
     const menuScroll = root.querySelector(".room-menu .modal-card")?.scrollTop || 0;
     root.innerHTML = html;
+    arenaUI.paint();
     cinema.hold(state.room?.gameState);
     updateArcade();
     if (scroll && state.room) root.querySelector(".screen-scroll")?.scrollTo(0,scroll);

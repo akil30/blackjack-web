@@ -1,0 +1,32 @@
+.tvbar,.roster{display:flex;justify-content:center;gap:5px;flex-shrink:0;align-items:center;padding:3px 0}
+.tvbar button,#remote button,#breakTime button,#remote input,#remote select{border:1px solid #ffffff35;background:#142523;color:#fffcf5;border-radius:12px;padding:10px 8px;font:bold 14px system-ui;cursor:pointer;min-width:0}
+.tvbar button{font-size:clamp(10px,3vw,13px);padding:6px 8px;border-radius:20px}
+.tvbar .on,#remote .on,#breakTime .on{background:#ffd58b;color:#1f1709}
+.roster{flex-wrap:wrap;font:bold 12px system-ui;color:white}.roster span{background:#0006;padding:4px 7px;border-radius:12px}.roster b{color:#ffd58b;font-size:15px}
+.controller .side-slot,.controller .top-opponents{display:none}
+.controller .table-top-band{min-height:38px;height:38px;flex:none}
+.controller .table-middle-band{min-height:110px}
+body .controller .hand-inner .card{width:98px;height:139px}
+body .controller .hand-wrap{height:165px}
+.controller .action-bar{flex-wrap:wrap}
+.controller .action-bar .btn{font-size:14px;min-height:45px}
+.controller .card-corner .rk{font-size:19px}
+.controller .card-corner .st{font-size:16px}
+.table-root:has(.tvbar){overflow-y:auto}
+#remote{box-sizing:border-box;background:linear-gradient(#19342e,#08120f);color:#fff;border:1px solid #ad9862;border-radius:23px 23px 0 0;width:min(100%,530px);max-width:100%;max-height:88dvh;padding:15px 13px max(22px,env(safe-area-inset-bottom));margin:auto auto 0;font:15px system-ui;overflow:auto}
+#remote::backdrop{background:#0009}
+.rhead,#remote nav{display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:12px}
+.rhead b{font: bold 24px Georgia;color:#ffdd9b}
+#remote nav button{font-size:12px;flex:1;padding:10px 2px}
+.rgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#remote p,#remote select,#remote input[type=range]{grid-column:1/-1;margin:6px 0;width:100%}
+#remote iframe{width:100%;aspect-ratio:16/9;border:0}
+#breakTime:not([hidden]){position:fixed;inset:0;z-index:1000000;display:grid;align-content:center;justify-items:center;gap:20px;background:#07160ef2;color:#ffd48a}
+@media(orientation:landscape) and (max-height:550px){
+body .controller .hand-inner .card{width:72px;height:101px}
+body .controller .hand-wrap{height:115px}
+.controller .action-bar .btn{min-height:32px}
+.table-root .tvbar{position:absolute;left:5px;top:37px;z-index:12;flex-direction:column}
+#remote:has(iframe){max-height:100dvh;width:100%;text-align:center;padding:0}
+#remote iframe{height:97dvh}#remote:has(iframe) .rhead{position:absolute;right:2px}#remote:has(iframe) .rhead b{display:none}
+}
